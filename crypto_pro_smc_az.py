@@ -18,7 +18,7 @@ COOLDOWN_MINUTES = 60
 
 MAX_COINS_TO_SCAN = 120          # Top 120 CoinDCX/CoinSwitch active USDT coins
 MIN_24H_VOLUME_USDT = 1_000_000  # Low-volume coins skip
-MIN_SCORE_TO_ALERT = 8.5         # Out of 15.0 max confluence score
+MIN_SCORE_TO_ALERT = 9.0         # Out of 15.0 max confluence score (Confirm Filter)
 
 exchange = ccxt.kucoin({"enableRateLimit": True})
 
@@ -416,21 +416,19 @@ def scan_symbol(symbol, state):
         side, score, reasons = "BUY", min(buy_score, 15.0), " + ".join(buy_r)
         ob_low, ob_high = detect_order_block(df, "BUY")
         ob_txt = f"{ob_low:.6g}-{ob_high:.6g}" if ob_low else f"~{support:.6g}"
-        sl = (sl_anchor if (pat_side == "BUY" and sl_anchor) else float(c["low"])) - (0.4 * atr)
-        risk = max(price - sl, atr * 0.8)
+        risk = atr * 1.2
         sl = price - risk
         rev_zone = max(resistance, price + 2.5 * atr)
-        t1, t2, t3 = price + risk * 1.0, price + risk * 2.0, price + risk * 3.0
+        t1, t2, t3 = price + risk * 1.4, price + risk * 1.6, price + risk * 1.8
         emoji = "🟢"
     elif sell_score >= MIN_SCORE_TO_ALERT and sell_score > buy_score:
         side, score, reasons = "SELL", min(sell_score, 15.0), " + ".join(sell_r)
         ob_low, ob_high = detect_order_block(df, "SELL")
         ob_txt = f"{ob_low:.6g}-{ob_high:.6g}" if ob_low else f"~{resistance:.6g}"
-        sl = (sl_anchor if (pat_side == "SELL" and sl_anchor) else float(c["high"])) + (0.4 * atr)
-        risk = max(sl - price, atr * 0.8)
+        risk = atr * 1.2
         sl = price + risk
         rev_zone = min(support, price - 2.5 * atr)
-        t1, t2, t3 = price - risk * 1.0, price - risk * 2.0, price - risk * 3.0
+        t1, t2, t3 = price - risk * 1.4, price - risk * 1.6, price - risk * 1.8
         emoji = "🔴"
     else:
         return
@@ -442,10 +440,10 @@ def scan_symbol(symbol, state):
         f"<b>OB / Zone:</b> {ob_txt} | <b>Rev Zone:</b> ~{rev_zone:.6g}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"📍 <b>Entry:</b> {price:.6g}\n"
-        f"🛑 <b>Stop Loss:</b> {sl:.6g}\n"
-        f"🎯 <b>T1 (1R - Move SL to BE):</b> {t1:.6g}\n"
-        f"🎯 <b>T2 (1:2 RR):</b> {t2:.6g}\n"
-        f"🎯 <b>T3 (1:3 RR):</b> {t3:.6g}\n"
+        f"🛑 <b>Stop Loss (1.2x ATR):</b> {sl:.6g}\n"
+        f"🎯 <b>T1 (1.4R - Move SL to BE):</b> {t1:.6g}\n"
+        f"🎯 <b>T2 (1.6R):</b> {t2:.6g}\n"
+        f"🎯 <b>T3 (1.8R):</b> {t3:.6g}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"✅ <b>Confluence:</b> {reasons}\n"
         f"⚠️ <i>Risk 1-2% capital | 2x-3x isolated leverage max.</i>"
