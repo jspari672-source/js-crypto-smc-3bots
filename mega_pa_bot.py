@@ -33,8 +33,8 @@ COOLDOWN_MINUTES = 180
 MIN_VOLUME_RATIO = 1.2
 ADX_MIN = 20.0
 CONFIRM_PCT = 95.0   # Confirm Filter
-RISK_REWARD = (1.4, 1.6, 1.8)
-SL_BUFFER_ATR = 1.2
+RISK_REWARD = (1.5, 2.5, 3.5)
+SL_BUFFER_ATR = 2.0
 
 # A-Z CoinDCX/CoinSwitch liquid pairs
 PAIRS = [
