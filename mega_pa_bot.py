@@ -31,10 +31,10 @@ MAX_DAILY_SIGNALS = 4
 MAX_OPEN_TRADES = 2
 COOLDOWN_MINUTES = 180
 MIN_VOLUME_RATIO = 1.2
-ADX_MIN = 18.0
-CONFIRM_PCT = 85.0   # 100+ checks me se 85%+ match
-RISK_REWARD = (1.2, 2.2, 3.5)
-SL_BUFFER_ATR = 0.35
+ADX_MIN = 20.0
+CONFIRM_PCT = 88.0   # Confirm Filter
+RISK_REWARD = (1.4, 1.6, 1.8)
+SL_BUFFER_ATR = 1.2
 
 # A-Z CoinDCX/CoinSwitch liquid pairs
 PAIRS = [
@@ -46,7 +46,7 @@ PAIRS = [
     "1000SATS/USDT","FTM/USDT","GALA/USDT","SAND/USDT","MANA/USDT","AXS/USDT","IMX/USDT","STX/USDT",
     "ALGO/USDT","VET/USDT","GRT/USDT","EGLD/USDT","THETA/USDT","FLOW/USDT","CHZ/USDT","APE/USDT",
     "CRV/USDT","SNX/USDT","COMP/USDT","DYDX/USDT","ENS/USDT","1INCH/USDT","CAKE/USDT","SUSHI/USDT",
-    "YFI/USDT","KAS/USDT","HBAR/USDT","ONE/USDT","CELOUSDT","KAVA/USDT","ANKR/USDT","STORJUSDT",
+    "YFI/USDT","KAS/USDT","HBAR/USDT","ONE/USDT","CELO/USDT","KAVA/USDT","ANKR/USDT","STORJ/USDT",
     "SKL/USDT","CTSI/USDT","MASK/USDT","HOT/USDT","IOTX/USDT","CKB/USDT","COTI/USDT","RSR/USDT"
 ]
 
@@ -274,17 +274,12 @@ def analyze(symbol):
     pct = (sum(bool(x) for x in chks)/len(chks))*100
     if pct < CONFIRM_PCT: return None
 
-    entry=float(c["close"]); atr=float(c["atr"]); sgn=1 if is_long else -1
-    if is_long:
-        base_low = float(d5["low"].iloc[-30:-1].min())
-        sl = min(base_low - SL_BUFFER_ATR*atr, entry - 1.0*atr)
-    else:
-        base_high = float(d5["high"].iloc[-30:-1].max())
-        sl = max(base_high + SL_BUFFER_ATR*atr, entry + 1.0*atr)
-    risk = abs(entry-sl)
-    t1=entry+sgn*risk*RISK_REWARD[0]
-    t2=entry+sgn*risk*RISK_REWARD[1]
-    t3=entry+sgn*risk*RISK_REWARD[2]
+    entry = float(c["close"]); atr = float(c["atr"]); sgn = 1 if is_long else -1
+    risk = atr * SL_BUFFER_ATR
+    sl = entry - sgn * risk
+    t1 = entry + sgn * risk * RISK_REWARD[0]
+    t2 = entry + sgn * risk * RISK_REWARD[1]
+    t3 = entry + sgn * risk * RISK_REWARD[2]
 
     return {"symbol":symbol,"direction":"LONG" if is_long else "SHORT","entry":entry,"sl":sl,
             "t1":t1,"t2":t2,"t3":t3,"pct":round(pct,1),"checks":f"{sum(bool(x) for x in chks)}/{len(chks)}",
@@ -303,16 +298,16 @@ def publish(state, sig):
     t2p=abs((sig["t2"]-sig["entry"])/sig["entry"])*100
     t3p=abs((sig["t3"]-sig["entry"])/sig["entry"])*100
     slp=abs((sig["sl"]-sig["entry"])/sig["entry"])*100
-    msg=(f"{emoji} <b>MEGA 100+ CONFIRM SIGNAL ({state['daily_signals']}/{MAX_DAILY_SIGNALS})</b>\n\n"
+    msg=(f"{emoji} <b>[BOT 3: MEGA PA] ({state['daily_signals']}/{MAX_DAILY_SIGNALS})</b>\n\n"
          f"🪙 <b>Pair:</b> {sym} ({sig['source']})\n"
          f"📈 <b>Action:</b> {action}\n"
          f"⭐ <b>Agreement:</b> {sig['checks']} ({sig['pct']}%)\n"
          f"📊 <b>Volume:</b> {sig['vol']}x | RSI: {sig['rsi']} | ADX: {sig['adx']}\n\n"
          f"🎯 <b>Entry:</b> ${sig['entry']:.6f}\n"
-         f"🛡️ <b>SL:</b> ${sig['sl']:.6f} (-{slp:.2f}%)\n"
-         f"⚡ <b>T1:</b> ${sig['t1']:.6f} (+{t1p:.2f}%)\n"
-         f"✅ <b>T2:</b> ${sig['t2']:.6f} (+{t2p:.2f}%)\n"
-         f"🏆 <b>T3:</b> ${sig['t3']:.6f} (+{t3p:.2f}%)\n\n"
+         f"🛡️ <b>SL (1.2x ATR):</b> ${sig['sl']:.6f} (-{slp:.2f}%)\n"
+         f"⚡ <b>T1 (1.4R):</b> ${sig['t1']:.6f} (+{t1p:.2f}%)\n"
+         f"✅ <b>T2 (1.6R):</b> ${sig['t2']:.6f} (+{t2p:.2f}%)\n"
+         f"🏆 <b>T3 (1.8R):</b> ${sig['t3']:.6f} (+{t3p:.2f}%)\n\n"
          f"⏰ {now().strftime('%d-%b %I:%M %p IST')}\n"
          f"💡 <i>100+ indicators ne confirm kiya! T1 par 50% book karein.</i>")
     telegram(msg)
@@ -329,7 +324,7 @@ def run_scan(state):
 
 if __name__=="__main__":
     state=load_state()
-    telegram("🚀 <b>[BOT 3: MEGA PA]100+ PRICE ACTION + SMC BOT STARTED</b>\nA-Z Coins | 100+ Checks | 85%+ Confirm | Max 4/Day")
+    telegram("🚀 <b>[BOT 3: MEGA PA] 100+ PRICE ACTION + SMC BOT STARTED</b>\nA-Z Coins | 100+ Checks | 88%+ Confirm | Max 4/Day")
     while True:
         try:
             run_scan(state)
