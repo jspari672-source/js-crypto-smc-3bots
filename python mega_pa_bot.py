@@ -20,7 +20,7 @@ import requests
 BASE_DIR = Path(__file__).resolve().parent
 STATE_FILE = BASE_DIR / "mega_pa_state.json"
 
-TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9211245162:AAEaFJralBido87IvC32lVgKjnHXRkI1Oio").strip()
+TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
 CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or "8614440597").strip()
 
 IST = timezone(timedelta(hours=5, minutes=30))
