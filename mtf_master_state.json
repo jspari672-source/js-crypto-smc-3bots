@@ -1,5 +1,7 @@
 {
   "date": "2026-12-23",
-  "sent_today": 0,
-  "cooldowns": {}
+  "sent_today": 1,
+  "cooldowns": {
+    "OP/USDT": 1798045315.365301
+  }
 }
