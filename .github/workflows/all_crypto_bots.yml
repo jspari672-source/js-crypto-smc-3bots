@@ -1,4 +1,4 @@
-name: Run All 4 Crypto Bots 24x7
+name: Run All 5 Crypto Bots 24x7
 
 on:
   schedule:
@@ -25,7 +25,7 @@ jobs:
       - name: Install dependencies
         run: pip install requests pandas numpy ccxt
 
-      - name: Run All 4 Crypto Bots
+      - name: Run All 5 Crypto Bots
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -42,6 +42,9 @@ jobs:
 
           echo "=== Running crypto_mtf_master.py ==="
           timeout 120 python crypto_mtf_master.py || echo "crypto_mtf_master.py error"
+
+          echo "=== Running crypto_reversal_master.py ==="
+          timeout 120 python crypto_reversal_master.py || echo "crypto_reversal_master.py error"
 
       - name: Save State
         run: |
