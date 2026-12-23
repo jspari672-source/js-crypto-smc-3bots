@@ -14,11 +14,12 @@ TELEGRAM_CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "86
 STATE_FILE = "crypto_az_state.json"
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
-COOLDOWN_MINUTES = 60
+COOLDOWN_MINUTES = 180           # 3 ghante tak ek coin repeat nahi hoga
+MAX_DAILY_SIGNALS = 2            # Din mein max 2 confirmed signals
 
 MAX_COINS_TO_SCAN = 120          # Top 120 CoinDCX/CoinSwitch active USDT coins
 MIN_24H_VOLUME_USDT = 1_000_000  # Low-volume coins skip
-MIN_SCORE_TO_ALERT = 15         # Out of 15.0 max confluence score (Confirm Filter)
+MIN_SCORE_TO_ALERT = 14.5        # 15 mein se 14.5 (~96%+ confirm)
 
 exchange = ccxt.kucoin({"enableRateLimit": True})
 
@@ -73,10 +74,13 @@ def load_state():
     if os.path.exists(STATE_FILE):
         try:
             with open(STATE_FILE, "r") as f:
-                return json.load(f)
+                data = json.load(f)
+                data.setdefault("last_signals", {})
+                data.setdefault("daily", {})
+                return data
         except Exception:
             pass
-    return {"last_signals": {}}
+    return {"last_signals": {}, "daily": {}}
 
 
 def save_state(state):
@@ -324,6 +328,11 @@ def detect_patterns(df):
 
 # ================= SCANNER =================
 def scan_symbol(symbol, state):
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    daily = state.setdefault("daily", {})
+    if daily.get(today, 0) >= MAX_DAILY_SIGNALS:
+        return
+
     now = time.time()
     if (now - state["last_signals"].get(symbol, 0)) < COOLDOWN_MINUTES * 60:
         return
@@ -450,6 +459,7 @@ def scan_symbol(symbol, state):
     )
     send_telegram(msg)
     state["last_signals"][symbol] = now
+    daily[today] = daily.get(today, 0) + 1
 
 
 def main():
