@@ -416,19 +416,19 @@ def scan_symbol(symbol, state):
         side, score, reasons = "BUY", min(buy_score, 15.0), " + ".join(buy_r)
         ob_low, ob_high = detect_order_block(df, "BUY")
         ob_txt = f"{ob_low:.6g}-{ob_high:.6g}" if ob_low else f"~{support:.6g}"
-        risk = atr * 1.2
+        risk = atr * 2.0
         sl = price - risk
         rev_zone = max(resistance, price + 2.5 * atr)
-        t1, t2, t3 = price + risk * 1.4, price + risk * 1.6, price + risk * 1.8
+        t1, t2, t3 = price + risk * 1.5, price + risk * 2.5, price + risk * 3.5
         emoji = "🟢"
     elif sell_score >= MIN_SCORE_TO_ALERT and sell_score > buy_score:
         side, score, reasons = "SELL", min(sell_score, 15.0), " + ".join(sell_r)
         ob_low, ob_high = detect_order_block(df, "SELL")
         ob_txt = f"{ob_low:.6g}-{ob_high:.6g}" if ob_low else f"~{resistance:.6g}"
-        risk = atr * 1.2
+        risk = atr * 2.0
         sl = price + risk
         rev_zone = min(support, price - 2.5 * atr)
-        t1, t2, t3 = price - risk * 1.4, price - risk * 1.6, price - risk * 1.8
+        t1, t2, t3 = price - risk * 1.5, price - risk * 2.5, price - risk * 3.5
         emoji = "🔴"
     else:
         return
