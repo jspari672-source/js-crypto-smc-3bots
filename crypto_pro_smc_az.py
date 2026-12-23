@@ -18,7 +18,7 @@ COOLDOWN_MINUTES = 60
 
 MAX_COINS_TO_SCAN = 120          # Top 120 CoinDCX/CoinSwitch active USDT coins
 MIN_24H_VOLUME_USDT = 1_000_000  # Low-volume coins skip
-MIN_SCORE_TO_ALERT = 9.0         # Out of 15.0 max confluence score (Confirm Filter)
+MIN_SCORE_TO_ALERT = 15         # Out of 15.0 max confluence score (Confirm Filter)
 
 exchange = ccxt.kucoin({"enableRateLimit": True})
 
