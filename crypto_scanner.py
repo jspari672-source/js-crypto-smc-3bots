@@ -4,8 +4,8 @@ from urllib.parse import urlencode, unquote_plus
 import numpy as np, pandas as pd, requests
 
 # CoinDCX + CoinSwitch PRO spot signal scanner. Order NAHI lagata.
-TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
-CHAT = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+TOKEN = os.getenv("TELEGRAM_TOKEN", "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
+CHAT = os.getenv("TELEGRAM_CHAT_ID", "8614440597").strip()
 CS_KEY = os.getenv("COINSWITCH_API_KEY", "").strip()
 CS_SECRET = os.getenv("COINSWITCH_SECRET_KEY", "").strip()
 TF_MIN = 60                  # 1 ghante ki candle
