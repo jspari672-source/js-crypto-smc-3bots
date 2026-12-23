@@ -23,8 +23,8 @@ STATE_FILE         = "mtf_master_state.json"
 MAX_DAILY_SIGNALS  = 2          # Din mein sirf top 2 best setups
 COOLDOWN_MINUTES   = 120        # Same coin par 2 ghante cooldown
 MIN_CONFIDENCE     = 95         # Strict filter (93%+)
-SL_ATR_MULT        = 1.2        # SL = 1.2x ATR (Risk = 1R)
-TP_R_MULTS         = (1.4, 1.6, 1.8)
+SL_ATR_MULT        = 2.0        # SL = 1.2x ATR (Risk = 1R)
+TP_R_MULTS         = (1.5, 2.5, 3.5)
 MIN_VOL_SPIKE      = 1.50       # Volume spike ≥ 1.5x average
 
 # --- INR P&L ESTIMATE SETTINGS (Apne hisaab se badal sakte hain) ---
