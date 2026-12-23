@@ -1,4 +1,5 @@
-import os, time, html, logging
+import os, json, time, html, logging
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode, unquote_plus
 import numpy as np, pandas as pd, requests
@@ -8,9 +9,31 @@ TOKEN = (os.getenv("TELEGRAM_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or "9129
 CHAT = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "8614440597").strip()
 CS_KEY = os.getenv("COINSWITCH_API_KEY", "").strip()
 CS_SECRET = os.getenv("COINSWITCH_SECRET_KEY", "").strip()
+
+STATE_FILE = "crypto_scanner_state.json"
 TF_MIN = 60                  # 1 ghante ki candle
-MAX_SIGNALS = 2             # ek run me sabse strong signals
+MAX_SIGNALS = 1              # ek run me sirf #1 sabse strong signal
+MAX_DAILY_SIGNALS = 2        # din mein max 2 confirmed signals
+COOLDOWN_MINUTES = 180       # 3 ghante tak ek coin repeat nahi hoga
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+
+
+def load_state():
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r") as f:
+                data = json.load(f)
+                data.setdefault("last_signals", {})
+                data.setdefault("daily", {})
+                return data
+        except Exception:
+            pass
+    return {"last_signals": {}, "daily": {}}
+
+
+def save_state(state):
+    with open(STATE_FILE, "w") as f:
+        json.dump(state, f, indent=2)
 
 
 def get_json(url, **kw):
@@ -218,7 +241,7 @@ def analyze(df):
     vote("candle", "Marubozu", b1 > atr and upper + lower < 0.2 * size,
          -b1 > atr and upper + lower < 0.2 * size)
 
-    # ---------------- CONFIRMATION ----------------
+    # ---------------- STRICT 95%+ CONFIRMATION ----------------
     for s, label in ((1, "BUY"), (-1, "SELL")):
         def share(group):
             g = [val for grp, val in votes.values() if grp == group]
@@ -227,15 +250,17 @@ def analyze(df):
         smc = [n for n, (grp, val) in votes.items() if grp in ("smc", "candle") and val == s]
         smc_main = [n for n in smc if votes[n][0] == "smc"]
         total = sum(val == s for _, val in votes.values())
-        if not (share("trend") >= 0.70 and share("momentum") >= 0.65
-                and share("volume") >= 0.60 and smc_main and len(smc) >= 2):
+        match_pct = (total / len(votes)) * 100
+        if not (match_pct >= 95.0 and share("trend") >= 0.85
+                and share("momentum") >= 0.80 and share("volume") >= 0.70
+                and len(smc_main) >= 2 and len(smc) >= 3):
             continue
-        risk = atr * 1.2
+        risk = atr * 2.0
         level = resist if s == 1 else support
         if 0 < (level - x) * s < risk:      # aage turant deewar hai
             continue
         return {"side": label, "entry": x, "sl": x - s * risk,
-                "targets": [x + s * m * risk for m in (1.4, 1.6, 1.8)],
+                "targets": [x + s * m * risk for m in (1.5, 2.5, 3.5)],
                 "support": support, "resist": resist, "match": total,
                 "count": len(votes), "setup": ", ".join(smc[:4])}
     return None
@@ -272,6 +297,14 @@ def scan(market):
 
 
 def main():
+    state = load_state()
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    daily = state.setdefault("daily", {})
+    if daily.get(today, 0) >= MAX_DAILY_SIGNALS:
+        logging.info("Daily limit reached (%d/%d). Skipping scan.", daily.get(today, 0), MAX_DAILY_SIGNALS)
+        return
+
+    now = time.time()
     results = []
     markets = dcx_markets()
     logging.info("CoinDCX coins: %d", len(markets))
@@ -291,7 +324,15 @@ def main():
                      key=lambda r: r["match"], reverse=True)
     logging.info("Scanned %d | skip %d | error %d | signals %d", len(results),
                  results.count("skip"), results.count("error"), len(signals))
-    for s in signals[:MAX_SIGNALS]:
+
+    sent_this_run = 0
+    for s in signals:
+        if sent_this_run >= MAX_SIGNALS or daily.get(today, 0) >= MAX_DAILY_SIGNALS:
+            break
+        key = f"{s['exch']}:{s['name']}"
+        if (now - state["last_signals"].get(key, 0)) < COOLDOWN_MINUTES * 60:
+            continue
+
         buy = s["side"] == "BUY"
         send("\n".join([
             f"📊 <b>[BOT 2: CRYPTO SCANNER]</b>",
@@ -304,7 +345,12 @@ def main():
             f"📊 {s['match']}/{s['count']} indicators saath",
             f"📐 {s['setup']}",
             f"⏰ {TF_MIN} min candle"]))
+        state["last_signals"][key] = now
+        daily[today] = daily.get(today, 0) + 1
+        sent_this_run += 1
         time.sleep(1)
+
+    save_state(state)
 
 
 if __name__ == "__main__":
