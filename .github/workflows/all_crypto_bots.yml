@@ -1,0 +1,47 @@
+name: Run All 3 Crypto Bots 24x7
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run-crypto-bots:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies
+        run: pip install requests pandas numpy ccxt
+
+      - name: Run All 3 Crypto Bots
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          echo "=== Running Crypto_pro_smc_az.py ==="
+          python Crypto_pro_smc_az.py || echo "Crypto_pro_smc_az.py error"
+
+          echo "=== Running crypto_scanner.py ==="
+          timeout 120 python crypto_scanner.py || echo "crypto_scanner.py done"
+
+          echo "=== Running mega_pa_bot.py ==="
+          timeout 120 python mega_pa_bot.py || echo "mega_pa_bot.py done"
+
+      - name: Save State
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add *.json || true
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update crypto states [skip ci]" && git pull --rebase && git push)
