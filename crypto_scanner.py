@@ -1,0 +1,311 @@
+import os, time, html, logging
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlencode, unquote_plus
+import numpy as np, pandas as pd, requests
+
+# CoinDCX + CoinSwitch PRO spot signal scanner. Order NAHI lagata.
+TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
+CHAT = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+CS_KEY = os.getenv("COINSWITCH_API_KEY", "").strip()
+CS_SECRET = os.getenv("COINSWITCH_SECRET_KEY", "").strip()
+TF_MIN = 60                  # 1 ghante ki candle
+MAX_SIGNALS = 10             # ek run me sabse strong signals
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+
+
+def get_json(url, **kw):
+    for n in range(3):
+        r = requests.get(url, timeout=15, **kw)
+        if r.status_code != 429:
+            r.raise_for_status()
+            return r.json()
+        time.sleep(5 * (n + 1))
+    raise RuntimeError("Rate limit")
+
+
+def frame(rows, names):
+    df = pd.DataFrame(rows).rename(columns=names)
+    df = df[["time", "open", "high", "low", "close", "volume"]].astype(float)
+    df = df.sort_values("time").reset_index(drop=True)
+    now = time.time() * 1000
+    df = df[df["time"] + TF_MIN * 60000 <= now]      # sirf band candle
+    if len(df) < 210 or now - df["time"].iloc[-1] > 3 * TF_MIN * 60000:
+        return None                                  # kam ya purana data
+    return df.reset_index(drop=True)
+
+
+# ---------------- DATA ----------------
+def dcx_markets():
+    best = {}
+    for m in get_json("https://api.coindcx.com/exchange/v1/markets_details"):
+        quote = m.get("base_currency_short_name")
+        coin = m.get("target_currency_short_name")
+        if m.get("status") != "active" or quote not in ("INR", "USDT"):
+            continue
+        if coin not in best or quote == "INR":
+            best[coin] = ("CoinDCX", f"{coin}/{quote}", m["pair"])
+    return list(best.values())
+
+
+def dcx_candles(pair):
+    rows = get_json("https://public.coindcx.com/market_data/candles",
+                    params={"pair": pair, "interval": "1h", "limit": 400})
+    return frame(rows, {})
+
+
+def cs_get(path, params):
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    full = path + "?" + urlencode(params)
+    epoch = str(int(time.time() * 1000))
+    key = ed25519.Ed25519PrivateKey.from_private_bytes(bytes.fromhex(CS_SECRET))
+    sign = key.sign(("GET" + unquote_plus(full) + epoch).encode()).hex()
+    return get_json("https://coinswitch.co" + full, headers={
+        "Content-Type": "application/json", "X-AUTH-APIKEY": CS_KEY,
+        "X-AUTH-SIGNATURE": sign, "X-AUTH-EPOCH": epoch})
+
+
+def cs_markets():
+    data = cs_get("/trade/api/v2/coins", {"exchange": "coinswitchx"})["data"]
+    syms = data.get("coinswitchx", []) if isinstance(data, dict) else data
+    return [("CoinSwitch", s, s) for s in syms]
+
+
+def cs_candles(sym):
+    time.sleep(1.0)
+    end = int(time.time() * 1000)
+    rows = cs_get("/trade/api/v2/candles", {
+        "exchange": "coinswitchx", "symbol": sym, "interval": TF_MIN,
+        "start_time": end - 400 * TF_MIN * 60000, "end_time": end})["data"]
+    return frame(rows, {"o": "open", "h": "high", "l": "low", "c": "close",
+                        "start_time": "time"})
+
+
+# ---------------- 100+ INDICATORS / STRATEGIES ----------------
+def ema(s, n):
+    return s.ewm(span=n, adjust=False).mean()
+
+
+def rma(s, n):
+    return s.ewm(alpha=1 / n, adjust=False).mean()
+
+
+def wma(s, n):
+    w = np.arange(1, n + 1)
+    return s.rolling(n).apply(lambda x: np.dot(x, w) / w.sum(), raw=True)
+
+
+def analyze(df):
+    o, h, l, c, v = (df[k] for k in ("open", "high", "low", "close", "volume"))
+    x = c.iloc[-1]
+    votes = {}     # naam: (group, +1 buy / -1 sell / 0)
+
+    def vote(group, name, buy, sell):
+        votes[name] = (group, int(bool(buy)) - int(bool(sell)))
+
+    def side(group, name, a, b):
+        vote(group, name, a > b, a < b)
+
+    def last(s):
+        return s.iloc[-1]
+
+    for n in (5, 9, 10, 15, 20, 30, 50, 100, 150, 200):
+        side("trend", f"SMA{n}", x, last(c.rolling(n).mean()))
+        side("trend", f"EMA{n}", x, last(ema(c, n)))
+    for a, b in ((5, 13), (8, 21), (9, 15), (9, 21), (12, 26), (20, 50),
+                 (21, 55), (50, 100), (50, 200), (100, 200)):
+        side("trend", f"Cross{a}/{b}", last(ema(c, a)), last(ema(c, b)))
+    for n in (9, 14, 21, 34, 55):
+        w = wma(c, n)
+        hull = wma(2 * wma(c, n // 2) - w, int(n ** 0.5))
+        side("trend", f"WMA{n}", x, last(w))
+        side("trend", f"HMA{n}", hull.iloc[-1], hull.iloc[-2])
+
+    tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
+    atr = last(rma(tr, 14))
+    d = c.diff()
+    tp = (h + l + c) / 3
+    for n in (7, 9, 14, 21, 28):
+        rsi = last(100 * rma(d.clip(lower=0), n) / rma(d.abs(), n))
+        vote("momentum", f"RSI{n}", 50 < rsi < 75, 25 < rsi < 50)
+    for n in (9, 14, 21, 34):
+        hi, lo = h.rolling(n).max(), l.rolling(n).min()
+        k = 100 * (c - lo) / (hi - lo)
+        side("momentum", f"Stoch{n}", last(k), last(k.rolling(3).mean()))
+        side("momentum", f"WilliamsR{n}", last(k), 50)
+        mean = tp.rolling(n).mean()
+        side("momentum", f"CCI{n}", tp.iloc[-1], last(mean))
+    for n in (3, 5, 10, 14, 20, 30):
+        side("momentum", f"ROC{n}", x, c.iloc[-1 - n])
+    for a, b, s in ((12, 26, 9), (5, 35, 5), (8, 17, 9)):
+        m = ema(c, a) - ema(c, b)
+        side("momentum", f"MACD{a}", last(m), last(ema(m, s)))
+    for n in (9, 15, 21):
+        t = ema(ema(ema(c, n), n), n)
+        side("momentum", f"TRIX{n}", t.iloc[-1], t.iloc[-2])
+    med = (h + l) / 2
+    side("momentum", "AwesomeOsc", last(med.rolling(5).mean()), last(med.rolling(34).mean()))
+
+    up, dn = h.diff(), -l.diff()
+    for n in (10, 14, 20):
+        pdi = last(rma(up.where((up > dn) & (up > 0), 0), n))
+        mdi = last(rma(dn.where((dn > up) & (dn > 0), 0), n))
+        side("trend", f"DMI{n}", pdi, mdi)
+    for n in (14, 25, 50):
+        side("trend", f"Aroon{n}", np.argmax(h.iloc[-n:].values), np.argmin(l.iloc[-n:].values))
+    for n in (10, 20, 30, 55):
+        side("trend", f"Donchian{n}", x, (last(h.rolling(n).max()) + last(l.rolling(n).min())) / 2)
+    for n in (10, 20, 50):
+        mid, sd = last(c.rolling(n).mean()), last(c.rolling(n).std())
+        vote("breakout", f"Bollinger{n}", x > mid + 2 * sd, x < mid - 2 * sd)
+        vote("breakout", f"Keltner{n}", x > last(ema(c, n)) + 1.5 * atr,
+             x < last(ema(c, n)) - 1.5 * atr)
+    mid = lambda n: (h.rolling(n).max() + l.rolling(n).min()) / 2
+    side("trend", "Ichimoku TK", last(mid(9)), last(mid(26)))
+    side("trend", "Ichimoku Cloud", x, ((mid(9) + mid(26)) / 2).iloc[-27])
+    side("trend", "Ichimoku SpanB", x, mid(52).iloc[-27])
+
+    flow = ((c - l) - (h - c)) / (h - l).replace(0, np.nan) * v
+    for n in (14, 20, 30):
+        side("volume", f"CMF{n}", flow.iloc[-n:].sum(), 0)
+        side("volume", f"VWAP{n}", x, (tp * v).iloc[-n:].sum() / v.iloc[-n:].sum())
+        mf = (tp * v) * np.sign(tp.diff())
+        side("volume", f"MFI{n}", mf.iloc[-n:].sum(), 0)
+    obv = (np.sign(d).fillna(0) * v).cumsum()
+    for n in (10, 20, 50):
+        side("volume", f"OBV{n}", last(obv), last(ema(obv, n)))
+    spike = v.iloc[-1] > 1.5 * v.iloc[-21:-1].mean()
+    vote("volume", "VolumeSpike", spike and x > o.iloc[-1], spike and x < o.iloc[-1])
+
+    # Smart Money + price action
+    for n in (10, 20, 50):
+        sup, res = l.iloc[-n - 1:-1].min(), h.iloc[-n - 1:-1].max()
+        vote("smc", f"LiquiditySweep{n}", l.iloc[-1] < sup < x, h.iloc[-1] > res > x)
+        vote("smc", f"BOS{n}", x > res, x < sup)
+    trend_up = c.iloc[-30] < c.iloc[-6]
+    vote("smc", "CHoCH", not trend_up and x > h.iloc[-8:-1].max(),
+         trend_up and x < l.iloc[-8:-1].min())
+    bull_gap = any(l.iloc[i] > h.iloc[i - 2] and l.iloc[-1] <= l.iloc[i] and x > h.iloc[i - 2]
+                   for i in range(-8, -1))
+    bear_gap = any(h.iloc[i] < l.iloc[i - 2] and h.iloc[-1] >= h.iloc[i] and x < l.iloc[i - 2]
+                   for i in range(-8, -1))
+    vote("smc", "FVG Retest", bull_gap, bear_gap)
+    ob_bull = ob_bear = False
+    for i in range(-30, -3):
+        if c.iloc[i] < o.iloc[i] and c.iloc[i + 2] - h.iloc[i] > atr:
+            ob_bull |= l.iloc[-1] <= h.iloc[i] and x > l.iloc[i]
+        if c.iloc[i] > o.iloc[i] and l.iloc[i] - c.iloc[i + 2] > atr:
+            ob_bear |= h.iloc[-1] >= l.iloc[i] and x < h.iloc[i]
+    vote("smc", "OrderBlock", ob_bull, ob_bear)
+    support, resist = l.iloc[-50:-1].min(), h.iloc[-50:-1].max()
+    vote("smc", "DemandZone", l.iloc[-1] <= support + 0.5 * atr and x > o.iloc[-1],
+         h.iloc[-1] >= resist - 0.5 * atr and x < o.iloc[-1])
+    a_l, b_l = l.iloc[-40:-20].min(), l.iloc[-20:-1].min()
+    a_h, b_h = h.iloc[-40:-20].max(), h.iloc[-20:-1].max()
+    vote("smc", "DoubleBottom/Top", abs(a_l - b_l) < 0.3 * atr and x > c.iloc[-5],
+         abs(a_h - b_h) < 0.3 * atr and x < c.iloc[-5])
+
+    body = c - o
+    size = body.abs().iloc[-1]
+    upper = h.iloc[-1] - max(o.iloc[-1], x)
+    lower = min(o.iloc[-1], x) - l.iloc[-1]
+    b1, b2, b3 = body.iloc[-1], body.iloc[-2], body.iloc[-3]
+    vote("candle", "Engulfing", b2 < 0 < b1 and b1 > -b2, b1 < 0 < b2 and -b1 > b2)
+    vote("candle", "Hammer/ShootingStar", lower > 2 * size > 0 and upper < size,
+         upper > 2 * size > 0 and lower < size)
+    vote("candle", "Morning/EveningStar", b3 < 0 and abs(b2) < 0.5 * -b3 and b1 > 0.5 * -b3,
+         b3 > 0 and abs(b2) < 0.5 * b3 and -b1 > 0.5 * b3)
+    vote("candle", "3Soldiers/Crows", min(b1, b2, b3) > 0, max(b1, b2, b3) < 0)
+    vote("candle", "Marubozu", b1 > atr and upper + lower < 0.2 * size,
+         -b1 > atr and upper + lower < 0.2 * size)
+
+    # ---------------- CONFIRMATION ----------------
+    for s, label in ((1, "BUY"), (-1, "SELL")):
+        def share(group):
+            g = [val for grp, val in votes.values() if grp == group]
+            return sum(val == s for val in g) / len(g)
+
+        smc = [n for n, (grp, val) in votes.items() if grp in ("smc", "candle") and val == s]
+        smc_main = [n for n in smc if votes[n][0] == "smc"]
+        total = sum(val == s for _, val in votes.values())
+        if not (share("trend") >= 0.65 and share("momentum") >= 0.60
+                and share("volume") >= 0.55 and smc_main and len(smc) >= 2):
+            continue
+        swing = l.iloc[-10:].min() if s == 1 else h.iloc[-10:].max()
+        risk = min(max((x - swing) * s + 0.2 * atr, atr), 3 * atr)
+        level = resist if s == 1 else support
+        if 0 < (level - x) * s < risk:      # aage turant deewar hai
+            continue
+        return {"side": label, "entry": x, "sl": x - s * risk,
+                "targets": [x + s * m * risk for m in (1.5, 2.5, 3.5)],
+                "support": support, "resist": resist, "match": total,
+                "count": len(votes), "setup": ", ".join(smc[:4])}
+    return None
+
+
+# ---------------- RUN ----------------
+def p(n):
+    return f"{n:.8g}"
+
+
+def send(text):
+    print(text)
+    if TOKEN and CHAT:
+        r = requests.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+                          json={"chat_id": CHAT, "text": text, "parse_mode": "HTML"}, timeout=10)
+        logging.info("Telegram status %s", r.status_code)
+
+
+def scan(market):
+    exch, name, pair = market
+    try:
+        df = dcx_candles(pair) if exch == "CoinDCX" else cs_candles(pair)
+        if df is None:
+            return "skip"
+        # bahut kam trading wale coin me signal bharose layak nahi
+        value = (df["close"] * df["volume"]).iloc[-24:].sum()
+        if value < (500000 if name.endswith("INR") else 6000):
+            return "skip"
+        sig = analyze(df)
+        return dict(sig, exch=exch, name=name) if sig else "none"
+    except Exception as e:
+        logging.debug("%s %s", name, e)
+        return "error"
+
+
+def main():
+    results = []
+    markets = dcx_markets()
+    logging.info("CoinDCX coins: %d", len(markets))
+    with ThreadPoolExecutor(5) as pool:
+        results += pool.map(scan, markets)
+    if CS_KEY and CS_SECRET:
+        try:
+            cs = cs_markets()
+            logging.info("CoinSwitch coins: %d", len(cs))
+            results += map(scan, cs)
+        except Exception as e:
+            logging.error("CoinSwitch error: %s", e)
+    else:
+        logging.warning("CoinSwitch key nahi hai, sirf CoinDCX scan hua")
+
+    signals = sorted((r for r in results if isinstance(r, dict)),
+                     key=lambda r: r["match"], reverse=True)
+    logging.info("Scanned %d | skip %d | error %d | signals %d", len(results),
+                 results.count("skip"), results.count("error"), len(signals))
+    for s in signals[:MAX_SIGNALS]:
+        buy = s["side"] == "BUY"
+        send("\n".join([
+            f"{'🟢' if buy else '🔴'} <b>{s['exch']} {html.escape(s['name'])} — {s['side']}</b>",
+            "" if buy else "(Spot: holding ho to niklo, short nahi)",
+            f"💰 Entry: {p(s['entry'])}",
+            *[f"🎯 T{i}: {p(t)}" for i, t in enumerate(s["targets"], 1)],
+            f"🛡️ SL: {p(s['sl'])}",
+            f"🧱 Support: {p(s['support'])} | Resistance: {p(s['resist'])}",
+            f"📊 {s['match']}/{s['count']} indicators saath (jeet ka chance nahi)",
+            f"📐 {s['setup']}",
+            f"⏰ {TF_MIN} min candle"]))
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()
