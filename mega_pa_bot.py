@@ -304,10 +304,10 @@ def publish(state, sig):
          f"⭐ <b>Agreement:</b> {sig['checks']} ({sig['pct']}%)\n"
          f"📊 <b>Volume:</b> {sig['vol']}x | RSI: {sig['rsi']} | ADX: {sig['adx']}\n\n"
          f"🎯 <b>Entry:</b> ${sig['entry']:.6f}\n"
-         f"🛡️ <b>SL (1.2x ATR):</b> ${sig['sl']:.6f} (-{slp:.2f}%)\n"
-         f"⚡ <b>T1 (1.4R):</b> ${sig['t1']:.6f} (+{t1p:.2f}%)\n"
-         f"✅ <b>T2 (1.6R):</b> ${sig['t2']:.6f} (+{t2p:.2f}%)\n"
-         f"🏆 <b>T3 (1.8R):</b> ${sig['t3']:.6f} (+{t3p:.2f}%)\n\n"
+         f"🛡️ <b>SL (2.0x ATR):</b> ${sig['sl']:.6f} (-{slp:.2f}%)\n"
+         f"⚡ <b>T1 (1.5R):</b> ${sig['t1']:.6f} (+{t1p:.2f}%)\n"
+         f"✅ <b>T2 (2.5R):</b> ${sig['t2']:.6f} (+{t2p:.2f}%)\n"
+         f"🏆 <b>T3 (3.5R):</b> ${sig['t3']:.6f} (+{t3p:.2f}%)\n\n"
          f"⏰ {now().strftime('%d-%b %I:%M %p IST')}\n"
          f"💡 <i>100+ indicators ne confirm kiya! T1 par 50% book karein.</i>")
     telegram(msg)
@@ -324,7 +324,7 @@ def run_scan(state):
 
 if __name__=="__main__":
     state=load_state()
-    telegram("🚀 <b>[BOT 3: MEGA PA] 100+ PRICE ACTION + SMC BOT STARTED</b>\nA-Z Coins | 100+ Checks | 88%+ Confirm | Max 4/Day")
+    telegram("🚀 <b>[BOT 3: MEGA PA] 100+ PRICE ACTION + SMC BOT STARTED</b>\nA-Z Coins | 100+ Checks | 95%+ Confirm | Max 4/Day")
     while True:
         try:
             run_scan(state)
