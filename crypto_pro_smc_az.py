@@ -436,7 +436,7 @@ def scan_symbol(symbol, state):
         return
 
     msg = (
-        f"{emoji} <b>JS CRYPTO A-Z MASTER ({score:.1f}/15)</b>\n"
+        f"{emoji} <b>[BOT 1: PRO SMC A-Z] ({score:.1f}/15)</b>\n"
         f"<b>Signal:</b> {side} | <b>Pair:</b> {symbol} ({TIMEFRAME})\n"
         f"<b>RSI:</b> {rsi:.1f} | <b>ADX:</b> {adx:.1f} | <b>POC:</b> {poc:.6g}\n"
         f"<b>OB / Zone:</b> {ob_txt} | <b>Rev Zone:</b> ~{rev_zone:.6g}\n"
