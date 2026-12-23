@@ -30,8 +30,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          echo "=== Running Crypto_pro_smc_az.py ==="
-          python Crypto_pro_smc_az.py || echo "Crypto_pro_smc_az.py error"
+          echo "=== Running crypto_pro_smc_az.py ==="
+          python crypto_pro_smc_az.py || echo "crypto_pro_smc_az.py error"
 
           echo "=== Running crypto_scanner.py ==="
           timeout 120 python crypto_scanner.py || echo "crypto_scanner.py done"
