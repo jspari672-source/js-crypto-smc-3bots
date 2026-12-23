@@ -22,7 +22,7 @@ STATE_FILE         = "mtf_master_state.json"
 # --- SNIPER RISK & DAILY LIMIT ---
 MAX_DAILY_SIGNALS  = 2          # Din mein sirf top 2 best setups
 COOLDOWN_MINUTES   = 120        # Same coin par 2 ghante cooldown
-MIN_CONFIDENCE     = 93         # Strict filter (93%+)
+MIN_CONFIDENCE     = 95         # Strict filter (93%+)
 SL_ATR_MULT        = 1.2        # SL = 1.2x ATR (Risk = 1R)
 TP_R_MULTS         = (1.4, 1.6, 1.8)
 MIN_VOL_SPIKE      = 1.50       # Volume spike ≥ 1.5x average
