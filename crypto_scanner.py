@@ -9,7 +9,7 @@ CHAT = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "8614440597").s
 CS_KEY = os.getenv("COINSWITCH_API_KEY", "").strip()
 CS_SECRET = os.getenv("COINSWITCH_SECRET_KEY", "").strip()
 TF_MIN = 60                  # 1 ghante ki candle
-MAX_SIGNALS = 10             # ek run me sabse strong signals
+MAX_SIGNALS = 2             # ek run me sabse strong signals
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
 
