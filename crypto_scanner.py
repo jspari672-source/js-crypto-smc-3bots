@@ -4,8 +4,8 @@ from urllib.parse import urlencode, unquote_plus
 import numpy as np, pandas as pd, requests
 
 # CoinDCX + CoinSwitch PRO spot signal scanner. Order NAHI lagata.
-TOKEN = os.getenv("TELEGRAM_TOKEN", "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
-CHAT = os.getenv("TELEGRAM_CHAT_ID", "8614440597").strip()
+TOKEN = (os.getenv("TELEGRAM_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
+CHAT = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "8614440597").strip()
 CS_KEY = os.getenv("COINSWITCH_API_KEY", "").strip()
 CS_SECRET = os.getenv("COINSWITCH_SECRET_KEY", "").strip()
 TF_MIN = 60                  # 1 ghante ki candle
@@ -227,16 +227,15 @@ def analyze(df):
         smc = [n for n, (grp, val) in votes.items() if grp in ("smc", "candle") and val == s]
         smc_main = [n for n in smc if votes[n][0] == "smc"]
         total = sum(val == s for _, val in votes.values())
-        if not (share("trend") >= 0.65 and share("momentum") >= 0.60
-                and share("volume") >= 0.55 and smc_main and len(smc) >= 2):
+        if not (share("trend") >= 0.70 and share("momentum") >= 0.65
+                and share("volume") >= 0.60 and smc_main and len(smc) >= 2):
             continue
-        swing = l.iloc[-10:].min() if s == 1 else h.iloc[-10:].max()
-        risk = min(max((x - swing) * s + 0.2 * atr, atr), 3 * atr)
+        risk = atr * 1.2
         level = resist if s == 1 else support
         if 0 < (level - x) * s < risk:      # aage turant deewar hai
             continue
         return {"side": label, "entry": x, "sl": x - s * risk,
-                "targets": [x + s * m * risk for m in (1.5, 2.5, 3.5)],
+                "targets": [x + s * m * risk for m in (1.4, 1.6, 1.8)],
                 "support": support, "resist": resist, "match": total,
                 "count": len(votes), "setup": ", ".join(smc[:4])}
     return None
@@ -295,13 +294,14 @@ def main():
     for s in signals[:MAX_SIGNALS]:
         buy = s["side"] == "BUY"
         send("\n".join([
+            f"📊 <b>[BOT 2: CRYPTO SCANNER]</b>",
             f"{'🟢' if buy else '🔴'} <b>{s['exch']} {html.escape(s['name'])} — {s['side']}</b>",
             "" if buy else "(Spot: holding ho to niklo, short nahi)",
             f"💰 Entry: {p(s['entry'])}",
-            *[f"🎯 T{i}: {p(t)}" for i, t in enumerate(s["targets"], 1)],
-            f"🛡️ SL: {p(s['sl'])}",
+            *[f"🎯 T{i} ({r}R): {p(t)}" for i, (r, t) in enumerate(zip((1.4, 1.6, 1.8), s["targets"]), 1)],
+            f"🛡️ SL (1.2x ATR): {p(s['sl'])}",
             f"🧱 Support: {p(s['support'])} | Resistance: {p(s['resist'])}",
-            f"📊 {s['match']}/{s['count']} indicators saath (jeet ka chance nahi)",
+            f"📊 {s['match']}/{s['count']} indicators saath",
             f"📐 {s['setup']}",
             f"⏰ {TF_MIN} min candle"]))
         time.sleep(1)
