@@ -329,7 +329,7 @@ def run_scan(state):
 
 if __name__=="__main__":
     state=load_state()
-    telegram("🚀 <b>MEGA 100+ PRICE ACTION + SMC BOT STARTED</b>\nA-Z Coins | 100+ Checks | 85%+ Confirm | Max 4/Day")
+    telegram("🚀 <b>[BOT 3: MEGA PA]100+ PRICE ACTION + SMC BOT STARTED</b>\nA-Z Coins | 100+ Checks | 85%+ Confirm | Max 4/Day")
     while True:
         try:
             run_scan(state)
