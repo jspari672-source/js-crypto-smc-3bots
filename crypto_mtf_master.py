@@ -20,7 +20,7 @@ EXCHANGE_NAME      = os.getenv("EXCHANGE_NAME", "kucoin").lower()  # kucoin / ok
 STATE_FILE         = "mtf_master_state.json"
 
 # --- SNIPER RISK & DAILY LIMIT ---
-MAX_DAILY_SIGNALS  = 2          # Din mein sirf top 2 best setups
+MAX_DAILY_SIGNALS  = 6          # Din mein sirf top 2 best setups
 COOLDOWN_MINUTES   = 120        # Same coin par 2 ghante cooldown
 MIN_CONFIDENCE     = 95         # Strict filter (93%+)
 SL_ATR_MULT        = 2.0        # SL = 1.2x ATR (Risk = 1R)
