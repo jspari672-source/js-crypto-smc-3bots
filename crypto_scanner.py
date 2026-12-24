@@ -13,7 +13,7 @@ CS_SECRET = os.getenv("COINSWITCH_SECRET_KEY", "").strip()
 STATE_FILE = "crypto_scanner_state.json"
 TF_MIN = 60                  # 1 ghante ki candle
 MAX_SIGNALS = 1              # ek run me sirf #1 sabse strong signal
-MAX_DAILY_SIGNALS = 2        # din mein max 2 confirmed signals
+MAX_DAILY_SIGNALS = 6        # din mein max 2 confirmed signals
 COOLDOWN_MINUTES = 180       # 3 ghante tak ek coin repeat nahi hoga
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
