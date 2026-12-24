@@ -14,19 +14,21 @@ import requests
 
 # ============================================================
 # MEGA 100+ INSTITUTIONAL PRICE ACTION + SMC + VOLUME BOT
-# A-Z CoinDCX/CoinSwitch | Max 4 Confirm Signals/Day
+# Top 40 Pairs | 4/4 MTF (4h/1h/30m/15m) | BTC 1h Filter
 # ============================================================
 
 BASE_DIR = Path(__file__).resolve().parent
 STATE_FILE = BASE_DIR / "mega_pa_state.json"
 
-TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
+TOKEN = (os.getenv("TELEGRAM_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
 CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or "8614440597").strip()
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
-TIMEFRAME_ENTRY = "5m"
-TIMEFRAME_CONF = "15m"
+TIMEFRAME_ENTRY = "15m"
+MTF_TIMEFRAMES = ["4h", "1h", "30m", "15m"]
+BTC_FILTER_TF = "1h"
+
 MAX_DAILY_SIGNALS = 6
 MAX_OPEN_TRADES = 2
 COOLDOWN_MINUTES = 180
@@ -36,18 +38,13 @@ CONFIRM_PCT = 95.0   # Confirm Filter
 RISK_REWARD = (1.5, 2.5, 3.5)
 SL_BUFFER_ATR = 2.0
 
-# A-Z CoinDCX/CoinSwitch liquid pairs
+# Top 40 CoinDCX/CoinSwitch liquid pairs
 PAIRS = [
     "BTC/USDT","ETH/USDT","SOL/USDT","BNB/USDT","XRP/USDT","ADA/USDT","AVAX/USDT","DOGE/USDT",
     "DOT/USDT","LINK/USDT","MATIC/USDT","TON/USDT","SHIB/USDT","LTC/USDT","BCH/USDT","UNI/USDT",
     "ATOM/USDT","ETC/USDT","XLM/USDT","FIL/USDT","APT/USDT","ARB/USDT","OP/USDT","SUI/USDT",
     "NEAR/USDT","INJ/USDT","TIA/USDT","SEI/USDT","RUNE/USDT","AAVE/USDT","MKR/USDT","LDO/USDT",
-    "FET/USDT","RNDR/USDT","AR/USDT","PEPE/USDT","WIF/USDT","BONK/USDT","FLOKI/USDT","ORDI/USDT",
-    "1000SATS/USDT","FTM/USDT","GALA/USDT","SAND/USDT","MANA/USDT","AXS/USDT","IMX/USDT","STX/USDT",
-    "ALGO/USDT","VET/USDT","GRT/USDT","EGLD/USDT","THETA/USDT","FLOW/USDT","CHZ/USDT","APE/USDT",
-    "CRV/USDT","SNX/USDT","COMP/USDT","DYDX/USDT","ENS/USDT","1INCH/USDT","CAKE/USDT","SUSHI/USDT",
-    "YFI/USDT","KAS/USDT","HBAR/USDT","ONE/USDT","CELO/USDT","KAVA/USDT","ANKR/USDT","STORJ/USDT",
-    "SKL/USDT","CTSI/USDT","MASK/USDT","HOT/USDT","IOTX/USDT","CKB/USDT","COTI/USDT","RSR/USDT"
+    "FET/USDT","RNDR/USDT","AR/USDT","PEPE/USDT","WIF/USDT","BONK/USDT","FLOKI/USDT","ORDI/USDT"
 ]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
@@ -96,6 +93,27 @@ def fetch_ohlcv(sym, tf, limit=250, pref=None):
             if len(df)>=80: return df, ex_name
         except Exception: continue
     return None, None
+
+def get_tf_bias(df):
+    c = df["close"]
+    e9 = c.ewm(span=9, adjust=False).mean().iloc[-1]
+    e15 = c.ewm(span=15, adjust=False).mean().iloc[-1]
+    e50 = c.ewm(span=50, adjust=False).mean().iloc[-1]
+    e12 = c.ewm(span=12, adjust=False).mean()
+    e26 = c.ewm(span=26, adjust=False).mean()
+    macd = e12 - e26
+    sig = macd.ewm(span=9, adjust=False).mean()
+    bull = sum([e9 > e15, c.iloc[-1] > e50, macd.iloc[-1] > sig.iloc[-1]])
+    bear = sum([e9 < e15, c.iloc[-1] < e50, macd.iloc[-1] < sig.iloc[-1]])
+    if bull >= 2: return 1
+    if bear >= 2: return -1
+    return 0
+
+def get_btc_1h_trend():
+    df, _ = fetch_ohlcv("BTC/USDT", BTC_FILTER_TF, limit=120)
+    if df is not None:
+        return get_tf_bias(df)
+    return 0
 
 def add_all(df):
     df = df.copy()
@@ -199,7 +217,6 @@ def add_all(df):
 # ============================================================
 def build_checks(df, is_long):
     last, prev = df.iloc[-1], df.iloc[-2]
-    c,h,l,o = df["close"],df["high"],df["low"],df["open"]
     chks=[]
 
     if is_long:
@@ -224,7 +241,6 @@ def build_checks(df, is_long):
             last["high"]>prev["high"], last["low"]>prev["low"],
             last["close"]>df["close"].iloc[-20:].mean(),
             last["close"]>df["close"].iloc[-50:].mean(),
-            # Candlestick & SMC
             (last["low"] < last["sup"] and last["close"] > last["sup"]) or (prev["low"]<prev["sup"] and prev["close"]>prev["sup"]),
             (prev["close"]<prev["open"] and last["close"]>last["open"] and last["close"]>=prev["open"] and last["open"]<=prev["close"]),
         ]
@@ -255,22 +271,35 @@ def build_checks(df, is_long):
         ]
     return chks
 
-def analyze(symbol):
-    df15, src = fetch_ohlcv(symbol, TIMEFRAME_CONF, limit=220)
-    if df15 is None: return None
-    d15 = add_all(df15); h15 = d15.iloc[-1]
-    if pd.isna(h15["adx"]) or h15["adx"] < ADX_MIN: return None
-    bull15 = h15["close"]>h15["ema50"] and h15["st_dir"]==1
-    bear15 = h15["close"]<h15["ema50"] and h15["st_dir"]==-1
-    if not (bull15 or bear15): return None
+def analyze(symbol, btc_trend):
+    dfs = {}
+    src = None
+    for tf in MTF_TIMEFRAMES:
+        df_tf, used_src = fetch_ohlcv(symbol, tf, limit=220 if tf == TIMEFRAME_ENTRY else 120, pref=src)
+        if df_tf is None: return None
+        if not src: src = used_src
+        dfs[tf] = df_tf
 
-    df5, _ = fetch_ohlcv(symbol, TIMEFRAME_ENTRY, limit=220, pref=src)
-    if df5 is None: return None
-    d5 = add_all(df5); c=d5.iloc[-1]
-    if pd.isna(c["atr"]) or c["atr"]<=0: return None
+    # 4/4 MTF Alignment (4h, 1h, 30m, 15m)
+    biases = [get_tf_bias(dfs[tf]) for tf in MTF_TIMEFRAMES]
+    if all(b == 1 for b in biases):
+        is_long = True
+    elif all(b == -1 for b in biases):
+        is_long = False
+    else:
+        return None
 
-    is_long = bull15
-    chks = build_checks(d5, is_long)
+    # BTC 1h Trend Filter (skip for BTC & Gold)
+    if symbol not in ("BTC/USDT", "PAXG/USDT", "XAUT/USDT"):
+        if is_long and btc_trend == -1: return None
+        if (not is_long) and btc_trend == 1: return None
+
+    d15 = add_all(dfs[TIMEFRAME_ENTRY])
+    c = d15.iloc[-1]
+    if pd.isna(c["adx"]) or c["adx"] < ADX_MIN: return None
+    if pd.isna(c["atr"]) or c["atr"] <= 0: return None
+
+    chks = build_checks(d15, is_long)
     pct = (sum(bool(x) for x in chks)/len(chks))*100
     if pct < CONFIRM_PCT: return None
 
@@ -286,7 +315,7 @@ def analyze(symbol):
             "vol":round(float(c["vol_ratio"]),2),"rsi":round(float(c["rsi"]),1),"adx":round(float(c["adx"]),1),
             "source":src,"ts":float(time.time())}
 
-def publish(state, sig):
+def publish(state, sig, btc_txt):
     sym=sig["symbol"]
     if any(t["symbol"]==sym for t in state["open_trades"]): return
     if len(state["open_trades"])>=MAX_OPEN_TRADES: return
@@ -300,7 +329,8 @@ def publish(state, sig):
     slp=abs((sig["sl"]-sig["entry"])/sig["entry"])*100
     msg=(f"{emoji} <b>[BOT 3: MEGA PA] ({state['daily_signals']}/{MAX_DAILY_SIGNALS})</b>\n\n"
          f"🪙 <b>Pair:</b> {sym} ({sig['source']})\n"
-         f"📈 <b>Action:</b> {action}\n"
+         f"📈 <b>Action:</b> {action} | <b>MTF:</b> 4/4 (4h/1h/30m/15m)\n"
+         f"₿ <b>BTC 1h Filter:</b> {btc_txt}\n"
          f"⭐ <b>Agreement:</b> {sig['checks']} ({sig['pct']}%)\n"
          f"📊 <b>Volume:</b> {sig['vol']}x | RSI: {sig['rsi']} | ADX: {sig['adx']}\n\n"
          f"🎯 <b>Entry:</b> ${sig['entry']:.6f}\n"
@@ -309,22 +339,24 @@ def publish(state, sig):
          f"✅ <b>T2 (2.5R):</b> ${sig['t2']:.6f} (+{t2p:.2f}%)\n"
          f"🏆 <b>T3 (3.5R):</b> ${sig['t3']:.6f} (+{t3p:.2f}%)\n\n"
          f"⏰ {now().strftime('%d-%b %I:%M %p IST')}\n"
-         f"💡 <i>100+ indicators ne confirm kiya! T1 par 50% book karein.</i>")
+         f"💡 <i>100+ indicators + 4/4 MTF ne confirm kiya! T1 par 50% book karein.</i>")
     telegram(msg)
 
 def run_scan(state):
     if state["daily_signals"]>=MAX_DAILY_SIGNALS: return
+    btc_trend = get_btc_1h_trend()
+    btc_txt = "BULLISH 🟢" if btc_trend == 1 else ("BEARISH 🔴" if btc_trend == -1 else "NEUTRAL ⚪")
     todo=[s for s in PAIRS if time.time()-state["cooldowns"].get(s,0)>=COOLDOWN_MINUTES*60]
     with ThreadPoolExecutor(max_workers=4) as pool:
-        cands=[r for r in pool.map(analyze,todo) if r]
+        cands=[r for r in pool.map(lambda s: analyze(s, btc_trend), todo) if r]
     for sig in cands[:2]:
         if state["daily_signals"]>=MAX_DAILY_SIGNALS: break
-        publish(state,sig)
+        publish(state, sig, btc_txt)
     save_state(state)
 
 if __name__=="__main__":
     state=load_state()
-    telegram("🚀 <b>[BOT 3: MEGA PA] 100+ PRICE ACTION + SMC BOT STARTED</b>\nA-Z Coins | 100+ Checks | 95%+ Confirm | Max 4/Day")
+    telegram("🚀 <b>[BOT 3: MEGA PA] TOP 40 | 4/4 MTF | BTC 1H FILTER STARTED</b>\n95%+ Confirm | Max 6/Day")
     while True:
         try:
             run_scan(state)
