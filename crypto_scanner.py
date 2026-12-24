@@ -49,6 +49,8 @@ def get_json(url, **kw):
 
 
 def frame(rows, names, tf_min=TF_MIN):
+    if not rows:
+        return None
     df = pd.DataFrame(rows).rename(columns=names)
     df = df[["time", "open", "high", "low", "close", "volume"]].astype(float)
     df = df.sort_values("time").reset_index(drop=True)
@@ -315,6 +317,7 @@ def scan(market, btc_trend):
         dfs = {}
         for tf_str, tf_m in MTF_TIMEFRAMES:
             df_tf = dcx_candles(pair, interval=tf_str, tf_min=tf_m, limit=250) if exch == "CoinDCX" else cs_candles(pair, tf_min=tf_m, limit=250)
+            time.sleep(0.25)  # Rate limit safe delay
             if df_tf is None:
                 return "skip"
             dfs[tf_str] = df_tf
@@ -346,7 +349,7 @@ def scan(market, btc_trend):
             return "none"
         return dict(sig, exch=exch, name=name)
     except Exception as e:
-        logging.debug("%s %s", name, e)
+        logging.warning("Error %s (%s): %s", name, pair, e)
         return "error"
 
 
@@ -366,7 +369,7 @@ def main():
     results = []
     markets = dcx_markets()
     logging.info("CoinDCX coins (top %d): %d", MAX_COINS, len(markets))
-    with ThreadPoolExecutor(5) as pool:
+    with ThreadPoolExecutor(2) as pool:
         results += list(pool.map(lambda m: scan(m, btc_trend), markets))
     if CS_KEY and CS_SECRET:
         try:
