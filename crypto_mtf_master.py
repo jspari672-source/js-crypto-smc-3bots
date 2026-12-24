@@ -36,7 +36,7 @@ TOP_COINS = [
     "BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT",
     "ADA/USDT", "AVAX/USDT", "LINK/USDT", "DOT/USDT", "NEAR/USDT",
     "LTC/USDT", "ATOM/USDT", "UNI/USDT", "INJ/USDT", "SUI/USDT",
-    "ARB/USDT", "OP/USDT", "ETC/USDT", "RUNE/USDT", "PAXG/USDT"  # PAXG/USDT = GOLD
+    "ARB/USDT", "OP/USDT", "ETC/USDT", "RUNE/USDT", "PAXG/USDT", "XAUT/USDT"  # PAXG/USDT = GOLD
 ]
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -334,7 +334,7 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
         return None
 
     # BTC Trend Filter (skip for BTC and GOLD/PAXG)
-    if sym not in ("BTC/USDT", "PAXG/USDT"):
+    if sym not in ("BTC/USDT", "PAXG/USDT", "XAUT/USDT"):
         if is_long and btc_trend == -1:
             return None
         if (not is_long) and btc_trend == 1:
