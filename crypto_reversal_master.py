@@ -10,7 +10,7 @@ import requests
 
 # ============================================================
 # [BOT 5: SMC + ICT + S/R + CANDLE CONFIRMED SNIPER PRO]
-# Max 4 Ultra-Confirmed Trades/Day | Hard BTC 1H Filter
+# Top 30 Coins | 4/4 MTF (4h/1h/30m/15m) | Hard BTC 1H Filter
 # 95%+ Confluence | SL 2.0x ATR | T1 1.5R | T2 2.5R | T3 3.5R
 # ============================================================
 
@@ -21,8 +21,10 @@ STATE_FILE = "crypto_reversal_state.json"
 IST = timezone(timedelta(hours=5, minutes=30))
 
 TIMEFRAME = "15m"
+MTF_TIMEFRAMES = ["4h", "1h", "30m", "15m"]
 HTF_TIMEFRAME = "1h"
-MAX_DAILY_SIGNALS = 6        # Din mein 2 se 4 confirm trades max
+
+MAX_DAILY_SIGNALS = 6        # Din mein max 6 confirm trades
 COOLDOWN_MINUTES = 240       # Same coin 4 ghante block
 SL_ATR_MULT = 2.0            # Safe SL (2.0x ATR)
 RR_TARGETS = (1.5, 2.5, 3.5) # T1 (Move SL to BE), T2, T3
@@ -34,7 +36,10 @@ SR_TOLERANCE_PCT = 0.004     # 0.4% S/R zone range
 TOP_COINS = [
     "BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT",
     "OP/USDT", "AVAX/USDT", "LINK/USDT", "SUI/USDT", "ARB/USDT",
-    "NEAR/USDT", "DOGE/USDT", "ADA/USDT", "APT/USDT", "INJ/USDT"
+    "NEAR/USDT", "DOGE/USDT", "ADA/USDT", "APT/USDT", "INJ/USDT",
+    "DOT/USDT", "LTC/USDT", "BCH/USDT", "UNI/USDT", "ATOM/USDT",
+    "ETC/USDT", "XLM/USDT", "FIL/USDT", "TIA/USDT", "SEI/USDT",
+    "RUNE/USDT", "AAVE/USDT", "LDO/USDT", "PAXG/USDT", "XAUT/USDT"
 ]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(message)s")
@@ -146,6 +151,17 @@ def add_indicators(df):
     return df
 
 
+def get_tf_bias(df):
+    c = df.iloc[-2]
+    bull = sum([c["ema9"] > c["ema15"], c["close"] > c["ema50"], c["macd"] > c["macd_sig"]])
+    bear = sum([c["ema9"] < c["ema15"], c["close"] < c["ema50"], c["macd"] < c["macd_sig"]])
+    if bull >= 2:
+        return 1
+    if bear >= 2:
+        return -1
+    return 0
+
+
 def get_btc_trend():
     df = add_indicators(fetch_ohlcv("BTC/USDT", HTF_TIMEFRAME, limit=120))
     c = df.iloc[-2]
@@ -158,7 +174,6 @@ def get_btc_trend():
 
 # ================= SUPPORT / RESISTANCE + CANDLESTICK FILTER =================
 def get_support_resistance(df, lookback=SR_LOOKBACK):
-    """Pichle swing lows (Support) aur swing highs (Resistance) nikalta hai."""
     recent = df.iloc[-(lookback + 2):-2]
     support = float(recent["low"].min())
     resistance = float(recent["high"].max())
@@ -166,10 +181,6 @@ def get_support_resistance(df, lookback=SR_LOOKBACK):
 
 
 def detect_sr_and_candle(df, side, tolerance_pct=SR_TOLERANCE_PCT):
-    """
-    BUY  -> Price Support ke paas (0.4% range) + Bullish Candle
-    SELL -> Price Resistance ke paas (0.4% range) + Bearish Candle
-    """
     support, resistance = get_support_resistance(df, lookback=SR_LOOKBACK)
     c = df.iloc[-2]
     p1 = df.iloc[-3]
@@ -236,7 +247,6 @@ def detect_smc_patterns(df, side):
     lower_wick = min(c["open"], c["close"]) - c["low"]
     upper_wick = c["high"] - max(c["open"], c["close"])
 
-    # Avoid weak Doji / Indecision candles
     if body / rng < 0.25:
         return triggers
 
@@ -304,12 +314,30 @@ def detect_smc_patterns(df, side):
 
 
 # ================= MAIN CONFIRMED SIGNAL SCANNER =================
-def check_confirmed_signal(sym, df, htf, btc_trend, state):
+def check_confirmed_signal(sym, dfs, btc_trend, state):
     if state["daily_count"] >= MAX_DAILY_SIGNALS:
         return
     if (time.time() - state["cooldowns"].get(sym, 0)) < COOLDOWN_MINUTES * 60:
         return
 
+    # 4/4 MTF Alignment (4h, 1h, 30m, 15m)
+    biases = [get_tf_bias(dfs[tf]) for tf in MTF_TIMEFRAMES]
+    if all(b == 1 for b in biases):
+        mtf_side = "BUY"
+    elif all(b == -1 for b in biases):
+        mtf_side = "SELL"
+    else:
+        return
+
+    # HARD BTC 1H FILTER (skip for BTC & Gold)
+    if sym not in ("BTC/USDT", "PAXG/USDT", "XAUT/USDT"):
+        if mtf_side == "BUY" and btc_trend != "BULLISH":
+            return
+        if mtf_side == "SELL" and btc_trend != "BEARISH":
+            return
+
+    df = dfs[TIMEFRAME]
+    htf = dfs[HTF_TIMEFRAME]
     c = df.iloc[-2]
     h = htf.iloc[-2]
     price = float(c["close"])
@@ -318,7 +346,6 @@ def check_confirmed_signal(sym, df, htf, btc_trend, state):
         return
 
     buy_checks = [
-        btc_trend == "BULLISH",
         h["close"] > h["ema50"],
         h["st"] == 1,
         c["ema9"] > c["ema15"],
@@ -333,7 +360,6 @@ def check_confirmed_signal(sym, df, htf, btc_trend, state):
         c["volume"] > c["vol_ma20"]
     ]
     sell_checks = [
-        btc_trend == "BEARISH",
         h["close"] < h["ema50"],
         h["st"] == -1,
         c["ema9"] < c["ema15"],
@@ -351,19 +377,11 @@ def check_confirmed_signal(sym, df, htf, btc_trend, state):
     buy_pct = (sum(buy_checks) / len(buy_checks)) * 100
     sell_pct = (sum(sell_checks) / len(sell_checks)) * 100
 
-    side = None
-    pct = 0.0
-    if buy_pct >= MIN_CONFLUENCE_PCT:
+    if mtf_side == "BUY" and buy_pct >= MIN_CONFLUENCE_PCT:
         side, pct, emoji = "BUY", buy_pct, "🟢"
-    elif sell_pct >= MIN_CONFLUENCE_PCT:
+    elif mtf_side == "SELL" and sell_pct >= MIN_CONFLUENCE_PCT:
         side, pct, emoji = "SELL", sell_pct, "🔴"
     else:
-        return
-
-    # HARD BTC 1H FILTER (BTC neutral/opposite hone par signal block)
-    if side == "BUY" and btc_trend != "BULLISH":
-        return
-    if side == "SELL" and btc_trend != "BEARISH":
         return
 
     # 1) SMC / ICT triggers check
@@ -386,10 +404,12 @@ def check_confirmed_signal(sym, df, htf, btc_trend, state):
         t1, t2, t3 = price - risk * RR_TARGETS[0], price - risk * RR_TARGETS[1], price - risk * RR_TARGETS[2]
         sr_label = f"Resistance {resistance:.6g}"
 
+    pair_lbl = f"{sym} (GOLD)" if sym in ("PAXG/USDT", "XAUT/USDT") else sym
     msg = (
         f"{emoji} <b>[BOT 5: SMC + S/R CONFIRMED] ({state['daily_count']+1}/{MAX_DAILY_SIGNALS})</b>\n"
-        f"<b>Pair:</b> {sym} | <b>Signal:</b> {side}\n"
-        f"<b>Confluence:</b> {pct:.0f}% | <b>BTC 1H:</b> {btc_trend}\n"
+        f"<b>Pair:</b> {pair_lbl} | <b>Signal:</b> {side}\n"
+        f"<b>Confluence:</b> {pct:.0f}% | <b>MTF:</b> 4/4 (4h/1h/30m/15m)\n"
+        f"<b>BTC 1H Filter:</b> {btc_trend}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"📍 <b>Entry:</b> {price:.6g}\n"
         f"🛑 <b>Stop Loss (2.0x ATR):</b> {sl:.6g}\n"
@@ -409,15 +429,14 @@ def check_confirmed_signal(sym, df, htf, btc_trend, state):
 def main():
     state = load_state()
     btc_trend = get_btc_trend()
-    logging.info("BTC 1H: %s | Sent Today: %d/%d", btc_trend, state["daily_count"], MAX_DAILY_SIGNALS)
+    logging.info("BTC 1H: %s | Sent Today: %d/%d | Scanning Top %d Coins", btc_trend, state["daily_count"], MAX_DAILY_SIGNALS, len(TOP_COINS))
 
     for sym in TOP_COINS:
         if state["daily_count"] >= MAX_DAILY_SIGNALS:
             break
         try:
-            df = add_indicators(fetch_ohlcv(sym, TIMEFRAME, limit=220))
-            htf = add_indicators(fetch_ohlcv(sym, HTF_TIMEFRAME, limit=120))
-            check_confirmed_signal(sym, df, htf, btc_trend, state)
+            dfs = {tf: add_indicators(fetch_ohlcv(sym, tf, limit=220 if tf == TIMEFRAME else 120)) for tf in MTF_TIMEFRAMES}
+            check_confirmed_signal(sym, dfs, btc_trend, state)
         except Exception as e:
             logging.error("Error on %s: %s", sym, e)
 
