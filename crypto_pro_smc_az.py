@@ -15,7 +15,7 @@ STATE_FILE = "crypto_az_state.json"
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
 COOLDOWN_MINUTES = 180           # 3 ghante tak ek coin repeat nahi hoga
-MAX_DAILY_SIGNALS = 2            # Din mein max 2 confirmed signals
+MAX_DAILY_SIGNALS = 6            # Din mein max 2 confirmed signals
 
 MAX_COINS_TO_SCAN = 120          # Top 120 CoinDCX/CoinSwitch active USDT coins
 MIN_24H_VOLUME_USDT = 1_000_000  # Low-volume coins skip
