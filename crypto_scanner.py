@@ -315,12 +315,28 @@ def scan(market, btc_trend):
     exch, name, pair = market
     try:
         dfs = {}
-        for tf_str, tf_m in MTF_TIMEFRAMES:
+        # CoinDCX 4h interval support nahi karta, isliye 1h/30m/15m fetch karke 4h khud banayein
+        for tf_str, tf_m in [("1h", 60), ("30m", 30), ("15m", 15)]:
             df_tf = dcx_candles(pair, interval=tf_str, tf_min=tf_m, limit=250) if exch == "CoinDCX" else cs_candles(pair, tf_min=tf_m, limit=250)
             time.sleep(0.25)  # Rate limit safe delay
             if df_tf is None:
                 return "skip"
             dfs[tf_str] = df_tf
+
+        # Resample 1h -> 4h (OHLCV)
+        df_4h = dfs["1h"].copy()
+        df_4h["dt"] = pd.to_datetime(df_4h["time"], unit="ms")
+        df_4h = df_4h.set_index("dt").resample("4h").agg({
+            "time": "first",
+            "open": "first",
+            "high": "max",
+            "low": "min",
+            "close": "last",
+            "volume": "sum"
+        }).dropna().reset_index(drop=True)
+        if len(df_4h) < 55:
+            return "skip"
+        dfs["4h"] = df_4h
 
         # 4/4 MTF Alignment (4h, 1h, 30m, 15m)
         biases = [get_tf_bias(dfs[tf_str]) for tf_str, _ in MTF_TIMEFRAMES]
