@@ -13,18 +13,20 @@ TELEGRAM_CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "86
 
 STATE_FILE = "crypto_az_state.json"
 TIMEFRAME = "15m"
-HTF_TIMEFRAME = "1h"
-COOLDOWN_MINUTES = 180           # 3 ghante tak ek coin repeat nahi hoga
-MAX_DAILY_SIGNALS = 6            # Din mein max 2 confirmed signals
+MTF_TIMEFRAMES = ["4h", "1h", "30m", "15m"]
+BTC_FILTER_TF = "1h"
 
-MAX_COINS_TO_SCAN = 120          # Top 120 CoinDCX/CoinSwitch active USDT coins
+COOLDOWN_MINUTES = 180           # 3 ghante tak ek coin repeat nahi hoga
+MAX_DAILY_SIGNALS = 6            # Din mein max 6 confirmed signals
+
+MAX_COINS_TO_SCAN = 50           # Top 50 CoinDCX/CoinSwitch active USDT coins
 MIN_24H_VOLUME_USDT = 1_000_000  # Low-volume coins skip
-MIN_SCORE_TO_ALERT = 14.5        # 15 mein se 14.5 (~96%+ confirm)
+MIN_SCORE_TO_ALERT = 14.25       # 15.0 mein se 14.25 (95%+ confirm)
 
 exchange = ccxt.kucoin({"enableRateLimit": True})
 
 
-# ================= FETCH ALL COINDCX / COINSWITCH COINS =================
+# ================= FETCH TOP 50 COINDCX / COINSWITCH COINS =================
 def get_coindcx_coinswitch_symbols():
     coindcx_bases = set()
     try:
@@ -189,6 +191,50 @@ def fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=220):
     return df
 
 
+# ================= BTC 1H TREND FILTER =================
+def get_btc_1h_trend():
+    try:
+        df = fetch_ohlcv("BTC/USDT", BTC_FILTER_TF, limit=120)
+        c = df.iloc[-2]
+        bull = sum([
+            c["ema9"] > c["ema15"],
+            c["close"] > c["ema50"],
+            c["macd"] > c["macd_signal"],
+        ])
+        bear = sum([
+            c["ema9"] < c["ema15"],
+            c["close"] < c["ema50"],
+            c["macd"] < c["macd_signal"],
+        ])
+        if bull >= 2:
+            return 1   # BULLISH
+        if bear >= 2:
+            return -1  # BEARISH
+        return 0       # NEUTRAL
+    except Exception as e:
+        print(f"BTC 1h filter error: {e}")
+        return 0
+
+
+def get_tf_bias(df):
+    c = df.iloc[-2]
+    bull = sum([
+        c["ema9"] > c["ema15"],
+        c["close"] > c["ema50"],
+        c["macd"] > c["macd_signal"],
+    ])
+    bear = sum([
+        c["ema9"] < c["ema15"],
+        c["close"] < c["ema50"],
+        c["macd"] < c["macd_signal"],
+    ])
+    if bull >= 2:
+        return 1
+    if bear >= 2:
+        return -1
+    return 0
+
+
 def get_poc_level(df, lookback=60, bins=20):
     recent = df.iloc[-lookback:]
     hist, bin_edges = np.histogram(recent["close"], bins=bins, weights=recent["volume"])
@@ -327,7 +373,7 @@ def detect_patterns(df):
 
 
 # ================= SCANNER =================
-def scan_symbol(symbol, state):
+def scan_symbol(symbol, state, btc_trend):
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     daily = state.setdefault("daily", {})
     if daily.get(today, 0) >= MAX_DAILY_SIGNALS:
@@ -337,8 +383,29 @@ def scan_symbol(symbol, state):
     if (now - state["last_signals"].get(symbol, 0)) < COOLDOWN_MINUTES * 60:
         return
 
-    df = fetch_ohlcv(symbol, TIMEFRAME, limit=220)
-    htf = fetch_ohlcv(symbol, HTF_TIMEFRAME, limit=100)
+    # Fetch 4 Timeframes: 4h, 1h, 30m, 15m
+    dfs = {tf: fetch_ohlcv(symbol, tf, limit=120 if tf != TIMEFRAME else 220) for tf in MTF_TIMEFRAMES}
+    mtf_biases = [get_tf_bias(dfs[tf]) for tf in MTF_TIMEFRAMES]
+    bull_mtf = sum(1 for b in mtf_biases if b == 1)
+    bear_mtf = sum(1 for b in mtf_biases if b == -1)
+
+    # Compulsory 4/4 MTF Alignment
+    if bull_mtf == 4:
+        mtf_side = "BUY"
+    elif bear_mtf == 4:
+        mtf_side = "SELL"
+    else:
+        return
+
+    # BTC 1h Trend Filter (skip for BTC and Gold)
+    if symbol not in ("BTC/USDT", "PAXG/USDT", "XAUT/USDT"):
+        if mtf_side == "BUY" and btc_trend == -1:
+            return
+        if mtf_side == "SELL" and btc_trend == 1:
+            return
+
+    df = dfs[TIMEFRAME]
+    htf = dfs["1h"]
     c = df.iloc[-2]
 
     price = float(c["close"])
@@ -357,7 +424,7 @@ def scan_symbol(symbol, state):
     rsi_div = detect_rsi_divergence(df)
     dbl_pat = detect_double_top_bottom(df)
     retest = detect_breakout_retest(df)
-    pat_side, pattern, sl_anchor = detect_patterns(df)
+    pat_side, pattern, _ = detect_patterns(df)
 
     # Flags
     ema_bull = c["ema9"] > c["ema15"] and price > c["ema50"]
@@ -394,7 +461,7 @@ def scan_symbol(symbol, state):
     if retest == "BULL_RETEST": buy_score += 1.0; buy_r.append("Retest")
     if rsi_div == "BULLISH_DIV": buy_score += 1.0; buy_r.append("RSI-Div")
     if near_support: buy_score += 0.8; buy_r.append("Support")
-    if ema_bull and htf_bull: buy_score += 1.2; buy_r.append("EMA+HTF")
+    if ema_bull and htf_bull: buy_score += 1.2; buy_r.append("EMA+4/4MTF")
     if above_vwap: buy_score += 0.6; buy_r.append("VWAP")
     if macd_bull: buy_score += 0.7; buy_r.append("MACD")
     if st_bull: buy_score += 0.7; buy_r.append("ST")
@@ -412,7 +479,7 @@ def scan_symbol(symbol, state):
     if retest == "BEAR_RETEST": sell_score += 1.0; sell_r.append("Retest")
     if rsi_div == "BEARISH_DIV": sell_score += 1.0; sell_r.append("RSI-Div")
     if near_resistance: sell_score += 0.8; sell_r.append("Resistance")
-    if ema_bear and htf_bear: sell_score += 1.2; sell_r.append("EMA+HTF")
+    if ema_bear and htf_bear: sell_score += 1.2; sell_r.append("EMA+4/4MTF")
     if below_vwap: sell_score += 0.6; sell_r.append("VWAP")
     if macd_bear: sell_score += 0.7; sell_r.append("MACD")
     if st_bear: sell_score += 0.7; sell_r.append("ST")
@@ -421,7 +488,9 @@ def scan_symbol(symbol, state):
     if bb_bear: sell_score += 0.4; sell_r.append("BB")
     if high_vol and c["sell_pressure"] >= 0.55: sell_score += 0.6; sell_r.append("SellVol")
 
-    if buy_score >= MIN_SCORE_TO_ALERT and buy_score > sell_score:
+    btc_txt = "BULLISH 🟢" if btc_trend == 1 else ("BEARISH 🔴" if btc_trend == -1 else "NEUTRAL ⚪")
+
+    if mtf_side == "BUY" and buy_score >= MIN_SCORE_TO_ALERT and buy_score > sell_score:
         side, score, reasons = "BUY", min(buy_score, 15.0), " + ".join(buy_r)
         ob_low, ob_high = detect_order_block(df, "BUY")
         ob_txt = f"{ob_low:.6g}-{ob_high:.6g}" if ob_low else f"~{support:.6g}"
@@ -430,7 +499,7 @@ def scan_symbol(symbol, state):
         rev_zone = max(resistance, price + 2.5 * atr)
         t1, t2, t3 = price + risk * 1.5, price + risk * 2.5, price + risk * 3.5
         emoji = "🟢"
-    elif sell_score >= MIN_SCORE_TO_ALERT and sell_score > buy_score:
+    elif mtf_side == "SELL" and sell_score >= MIN_SCORE_TO_ALERT and sell_score > buy_score:
         side, score, reasons = "SELL", min(sell_score, 15.0), " + ".join(sell_r)
         ob_low, ob_high = detect_order_block(df, "SELL")
         ob_txt = f"{ob_low:.6g}-{ob_high:.6g}" if ob_low else f"~{resistance:.6g}"
@@ -442,9 +511,11 @@ def scan_symbol(symbol, state):
     else:
         return
 
+    conf_pct = round((score / 15.0) * 100, 1)
     msg = (
-        f"{emoji} <b>[BOT 1: PRO SMC A-Z] ({score:.1f}/15)</b>\n"
-        f"<b>Signal:</b> {side} | <b>Pair:</b> {symbol} ({TIMEFRAME})\n"
+        f"{emoji} <b>[BOT 1: PRO SMC A-Z] ({score:.1f}/15 | {conf_pct}%)</b>\n"
+        f"<b>Signal:</b> {side} | <b>Pair:</b> {symbol} | <b>MTF:</b> 4/4 (4h/1h/30m/15m)\n"
+        f"<b>BTC 1h Filter:</b> {btc_txt}\n"
         f"<b>RSI:</b> {rsi:.1f} | <b>ADX:</b> {adx:.1f} | <b>POC:</b> {poc:.6g}\n"
         f"<b>OB / Zone:</b> {ob_txt} | <b>Rev Zone:</b> ~{rev_zone:.6g}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
@@ -463,12 +534,14 @@ def scan_symbol(symbol, state):
 
 
 def main():
-    print(f"[{datetime.now(timezone.utc)}] Scanning CoinDCX/CoinSwitch USDT coins (A-Z Master)...")
+    print(f"[{datetime.now(timezone.utc)}] Scanning Top {MAX_COINS_TO_SCAN} CoinDCX/CoinSwitch USDT coins (Bot 1 - 4/4 MTF)...")
+    btc_trend = get_btc_1h_trend()
+    print(f"BTC 1h Trend: {btc_trend} (1=BULL, -1=BEAR, 0=NEUTRAL)")
     symbols = get_coindcx_coinswitch_symbols()
     state = load_state()
     for sym in symbols:
         try:
-            scan_symbol(sym, state)
+            scan_symbol(sym, state, btc_trend)
         except Exception as e:
             print(f"Error scanning {sym}: {e}")
     save_state(state)
