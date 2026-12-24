@@ -22,7 +22,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
-MAX_DAILY_SIGNALS = 4        # Din mein 2 se 4 confirm trades max
+MAX_DAILY_SIGNALS = 6        # Din mein 2 se 4 confirm trades max
 COOLDOWN_MINUTES = 240       # Same coin 4 ghante block
 SL_ATR_MULT = 2.0            # Safe SL (2.0x ATR)
 RR_TARGETS = (1.5, 2.5, 3.5) # T1 (Move SL to BE), T2, T3
