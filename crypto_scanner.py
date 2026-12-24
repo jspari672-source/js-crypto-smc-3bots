@@ -11,9 +11,11 @@ CS_KEY = os.getenv("COINSWITCH_API_KEY", "").strip()
 CS_SECRET = os.getenv("COINSWITCH_SECRET_KEY", "").strip()
 
 STATE_FILE = "crypto_scanner_state.json"
-TF_MIN = 60                  # 1 ghante ki candle
+TF_MIN = 15                  # Entry candle: 15m
+MTF_TIMEFRAMES = [("4h", 240), ("1h", 60), ("30m", 30), ("15m", 15)]
+MAX_COINS = 50               # Top 50 coins scan honge
 MAX_SIGNALS = 1              # ek run me sirf #1 sabse strong signal
-MAX_DAILY_SIGNALS = 6        # din mein max 2 confirmed signals
+MAX_DAILY_SIGNALS = 6        # din mein max 6 confirmed signals
 COOLDOWN_MINUTES = 180       # 3 ghante tak ek coin repeat nahi hoga
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
@@ -46,13 +48,13 @@ def get_json(url, **kw):
     raise RuntimeError("Rate limit")
 
 
-def frame(rows, names):
+def frame(rows, names, tf_min=TF_MIN):
     df = pd.DataFrame(rows).rename(columns=names)
     df = df[["time", "open", "high", "low", "close", "volume"]].astype(float)
     df = df.sort_values("time").reset_index(drop=True)
     now = time.time() * 1000
-    df = df[df["time"] + TF_MIN * 60000 <= now]      # sirf band candle
-    if len(df) < 210 or now - df["time"].iloc[-1] > 3 * TF_MIN * 60000:
+    df = df[df["time"] + tf_min * 60000 <= now]      # sirf band candle
+    if len(df) < 100 or now - df["time"].iloc[-1] > 4 * tf_min * 60000:
         return None                                  # kam ya purana data
     return df.reset_index(drop=True)
 
@@ -67,13 +69,13 @@ def dcx_markets():
             continue
         if coin not in best or quote == "INR":
             best[coin] = ("CoinDCX", f"{coin}/{quote}", m["pair"])
-    return list(best.values())
+    return list(best.values())[:MAX_COINS]
 
 
-def dcx_candles(pair):
+def dcx_candles(pair, interval="15m", tf_min=15, limit=300):
     rows = get_json("https://public.coindcx.com/market_data/candles",
-                    params={"pair": pair, "interval": "1h", "limit": 400})
-    return frame(rows, {})
+                    params={"pair": pair, "interval": interval, "limit": limit})
+    return frame(rows, {}, tf_min=tf_min)
 
 
 def cs_get(path, params):
@@ -90,20 +92,20 @@ def cs_get(path, params):
 def cs_markets():
     data = cs_get("/trade/api/v2/coins", {"exchange": "coinswitchx"})["data"]
     syms = data.get("coinswitchx", []) if isinstance(data, dict) else data
-    return [("CoinSwitch", s, s) for s in syms]
+    return [("CoinSwitch", s, s) for s in syms][:MAX_COINS]
 
 
-def cs_candles(sym):
+def cs_candles(sym, tf_min=15, limit=300):
     time.sleep(1.0)
     end = int(time.time() * 1000)
     rows = cs_get("/trade/api/v2/candles", {
-        "exchange": "coinswitchx", "symbol": sym, "interval": TF_MIN,
-        "start_time": end - 400 * TF_MIN * 60000, "end_time": end})["data"]
+        "exchange": "coinswitchx", "symbol": sym, "interval": tf_min,
+        "start_time": end - limit * tf_min * 60000, "end_time": end})["data"]
     return frame(rows, {"o": "open", "h": "high", "l": "low", "c": "close",
-                        "start_time": "time"})
+                        "start_time": "time"}, tf_min=tf_min)
 
 
-# ---------------- 100+ INDICATORS / STRATEGIES ----------------
+# ---------------- INDICATORS ----------------
 def ema(s, n):
     return s.ewm(span=n, adjust=False).mean()
 
@@ -115,6 +117,33 @@ def rma(s, n):
 def wma(s, n):
     w = np.arange(1, n + 1)
     return s.rolling(n).apply(lambda x: np.dot(x, w) / w.sum(), raw=True)
+
+
+def get_tf_bias(df):
+    c = df["close"]
+    x = c.iloc[-1]
+    e9 = ema(c, 9).iloc[-1]
+    e15 = ema(c, 15).iloc[-1]
+    e50 = ema(c, 50).iloc[-1]
+    macd = (ema(c, 12) - ema(c, 26))
+    sig = ema(macd, 9)
+    bull = sum([e9 > e15, x > e50, macd.iloc[-1] > sig.iloc[-1]])
+    bear = sum([e9 < e15, x < e50, macd.iloc[-1] < sig.iloc[-1]])
+    if bull >= 2:
+        return 1
+    if bear >= 2:
+        return -1
+    return 0
+
+
+def get_btc_1h_trend():
+    try:
+        df = dcx_candles("B-BTC_USDT", interval="1h", tf_min=60, limit=120)
+        if df is not None:
+            return get_tf_bias(df)
+    except Exception as e:
+        logging.warning("BTC 1h filter error: %s", e)
+    return 0
 
 
 def analyze(df):
@@ -262,7 +291,8 @@ def analyze(df):
         return {"side": label, "entry": x, "sl": x - s * risk,
                 "targets": [x + s * m * risk for m in (1.5, 2.5, 3.5)],
                 "support": support, "resist": resist, "match": total,
-                "count": len(votes), "setup": ", ".join(smc[:4])}
+                "count": len(votes), "match_pct": round(match_pct, 1),
+                "setup": ", ".join(smc[:4])}
     return None
 
 
@@ -279,18 +309,42 @@ def send(text):
         logging.info("Telegram status %s", r.status_code)
 
 
-def scan(market):
+def scan(market, btc_trend):
     exch, name, pair = market
     try:
-        df = dcx_candles(pair) if exch == "CoinDCX" else cs_candles(pair)
-        if df is None:
-            return "skip"
-        # bahut kam trading wale coin me signal bharose layak nahi
+        dfs = {}
+        for tf_str, tf_m in MTF_TIMEFRAMES:
+            df_tf = dcx_candles(pair, interval=tf_str, tf_min=tf_m, limit=250) if exch == "CoinDCX" else cs_candles(pair, tf_min=tf_m, limit=250)
+            if df_tf is None:
+                return "skip"
+            dfs[tf_str] = df_tf
+
+        # 4/4 MTF Alignment (4h, 1h, 30m, 15m)
+        biases = [get_tf_bias(dfs[tf_str]) for tf_str, _ in MTF_TIMEFRAMES]
+        if all(b == 1 for b in biases):
+            mtf_side = "BUY"
+        elif all(b == -1 for b in biases):
+            mtf_side = "SELL"
+        else:
+            return "none"
+
+        # BTC 1h Trend Filter (skip for BTC & Gold)
+        base = name.split("/")[0].upper()
+        if base not in ("BTC", "PAXG", "XAUT"):
+            if mtf_side == "BUY" and btc_trend == -1:
+                return "none"
+            if mtf_side == "SELL" and btc_trend == 1:
+                return "none"
+
+        df = dfs["15m"]
         value = (df["close"] * df["volume"]).iloc[-24:].sum()
         if value < (500000 if name.endswith("INR") else 6000):
             return "skip"
+
         sig = analyze(df)
-        return dict(sig, exch=exch, name=name) if sig else "none"
+        if not sig or sig["side"] != mtf_side:
+            return "none"
+        return dict(sig, exch=exch, name=name)
     except Exception as e:
         logging.debug("%s %s", name, e)
         return "error"
@@ -304,17 +358,21 @@ def main():
         logging.info("Daily limit reached (%d/%d). Skipping scan.", daily.get(today, 0), MAX_DAILY_SIGNALS)
         return
 
+    btc_trend = get_btc_1h_trend()
+    btc_txt = "BULLISH 🟢" if btc_trend == 1 else ("BEARISH 🔴" if btc_trend == -1 else "NEUTRAL ⚪")
+    logging.info("BTC 1h Trend: %s", btc_txt)
+
     now = time.time()
     results = []
     markets = dcx_markets()
-    logging.info("CoinDCX coins: %d", len(markets))
+    logging.info("CoinDCX coins (top %d): %d", MAX_COINS, len(markets))
     with ThreadPoolExecutor(5) as pool:
-        results += pool.map(scan, markets)
+        results += list(pool.map(lambda m: scan(m, btc_trend), markets))
     if CS_KEY and CS_SECRET:
         try:
             cs = cs_markets()
-            logging.info("CoinSwitch coins: %d", len(cs))
-            results += map(scan, cs)
+            logging.info("CoinSwitch coins (top %d): %d", MAX_COINS, len(cs))
+            results += [scan(m, btc_trend) for m in cs]
         except Exception as e:
             logging.error("CoinSwitch error: %s", e)
     else:
@@ -335,8 +393,9 @@ def main():
 
         buy = s["side"] == "BUY"
         send("\n".join([
-            f"📊 <b>[BOT 2: CRYPTO SCANNER]</b>",
+            f"📊 <b>[BOT 2: CRYPTO SCANNER] ({s['match_pct']}%)</b>",
             f"{'🟢' if buy else '🔴'} <b>{s['exch']} {html.escape(s['name'])} — {s['side']}</b>",
+            f"📈 MTF: 4/4 (4h/1h/30m/15m) | BTC 1h: {btc_txt}",
             "" if buy else "(Spot: holding ho to niklo, short nahi)",
             f"💰 Entry: {p(s['entry'])}",
             *[f"🎯 T{i} ({r}R): {p(t)}" for i, (r, t) in enumerate(zip((1.5, 2.5, 3.5), s["targets"]), 1)],
