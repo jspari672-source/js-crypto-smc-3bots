@@ -4,7 +4,13 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode, unquote_plus
 import numpy as np, pandas as pd, requests
 
-# CoinDCX + CoinSwitch PRO spot signal scanner. Order NAHI lagata.
+# ============================================================
+# [BOT 2: QUANT STAT + MOMENTUM PRO]
+# Unique Strategy: Linear Regression + Z-Score + CCI + Awesome Osc
+#                  + Williams %R + ROC + VWMA + Volume Spike
+# Top 50 Coins | 4/4 MTF (4h/1h/30m/15m) | BTC 1h Filter | 95%+
+# ============================================================
+
 TOKEN = (os.getenv("TELEGRAM_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
 CHAT = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "8614440597").strip()
 CS_KEY = os.getenv("COINSWITCH_API_KEY", "").strip()
@@ -14,9 +20,11 @@ STATE_FILE = "crypto_scanner_state.json"
 TF_MIN = 15                  # Entry candle: 15m
 MTF_TIMEFRAMES = [("4h", 240), ("1h", 60), ("30m", 30), ("15m", 15)]
 MAX_COINS = 50               # Top 50 coins scan honge
-MAX_SIGNALS = 1              # ek run me sirf #1 sabse strong signal
-MAX_DAILY_SIGNALS = 6        # din mein max 6 confirmed signals
+MAX_SIGNALS = 1              # Ek run mein #1 sabse strong signal
+MAX_DAILY_SIGNALS = 6        # Din mein max 6 confirmed signals
 COOLDOWN_MINUTES = 180       # 3 ghante tak ek coin repeat nahi hoga
+MIN_CONFIDENCE_PCT = 95.0    # 95%+ strict confirmation
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
 
@@ -55,10 +63,24 @@ def frame(rows, names, tf_min=TF_MIN):
     df = df[["time", "open", "high", "low", "close", "volume"]].astype(float)
     df = df.sort_values("time").reset_index(drop=True)
     now = time.time() * 1000
-    df = df[df["time"] + tf_min * 60000 <= now]      # sirf band candle
+    df = df[df["time"] + tf_min * 60000 <= now]      # Sirf closed candle
     if len(df) < 100 or now - df["time"].iloc[-1] > 4 * tf_min * 60000:
-        return None                                  # kam ya purana data
+        return None
     return df.reset_index(drop=True)
+
+
+def resample_ohlcv(df, rule):
+    temp = df.copy()
+    temp["dt"] = pd.to_datetime(temp["time"], unit="ms")
+    out = temp.set_index("dt").resample(rule).agg({
+        "time": "first",
+        "open": "first",
+        "high": "max",
+        "low": "min",
+        "close": "last",
+        "volume": "sum"
+    }).dropna().reset_index(drop=True)
+    return out
 
 
 # ---------------- DATA ----------------
@@ -107,30 +129,37 @@ def cs_candles(sym, tf_min=15, limit=300):
                         "start_time": "time"}, tf_min=tf_min)
 
 
-# ---------------- INDICATORS ----------------
-def ema(s, n):
-    return s.ewm(span=n, adjust=False).mean()
+# ---------------- UNIQUE QUANT INDICATORS ----------------
+def linear_reg_slope(series, window=20):
+    y = series.iloc[-window:].values
+    if len(y) < window or np.isnan(y).any():
+        return 0.0
+    x = np.arange(window)
+    slope = np.polyfit(x, y, 1)[0]
+    return float(slope)
 
 
-def rma(s, n):
-    return s.ewm(alpha=1 / n, adjust=False).mean()
-
-
-def wma(s, n):
-    w = np.arange(1, n + 1)
-    return s.rolling(n).apply(lambda x: np.dot(x, w) / w.sum(), raw=True)
+def calc_vwma(close, volume, period=20):
+    return (close * volume).rolling(period).sum() / volume.rolling(period).sum().replace(0, np.nan)
 
 
 def get_tf_bias(df):
-    c = df["close"]
-    x = c.iloc[-1]
-    e9 = ema(c, 9).iloc[-1]
-    e15 = ema(c, 15).iloc[-1]
-    e50 = ema(c, 50).iloc[-1]
-    macd = (ema(c, 12) - ema(c, 26))
-    sig = ema(macd, 9)
-    bull = sum([e9 > e15, x > e50, macd.iloc[-1] > sig.iloc[-1]])
-    bear = sum([e9 < e15, x < e50, macd.iloc[-1] < sig.iloc[-1]])
+    c, v = df["close"], df["volume"]
+    vwma20 = calc_vwma(c, v, 20)
+    slope = linear_reg_slope(c, 20)
+    med = (df["high"] + df["low"]) / 2
+    ao = med.rolling(5).mean() - med.rolling(34).mean()
+
+    bull = sum([
+        slope > 0,
+        c.iloc[-1] > vwma20.iloc[-1],
+        ao.iloc[-1] > 0,
+    ])
+    bear = sum([
+        slope < 0,
+        c.iloc[-1] < vwma20.iloc[-1],
+        ao.iloc[-1] < 0,
+    ])
     if bull >= 2:
         return 1
     if bear >= 2:
@@ -148,153 +177,102 @@ def get_btc_1h_trend():
     return 0
 
 
-def analyze(df):
-    o, h, l, c, v = (df[k] for k in ("open", "high", "low", "close", "volume"))
-    x = c.iloc[-1]
-    votes = {}     # naam: (group, +1 buy / -1 sell / 0)
+def analyze_quant(df):
+    o, h, l, c, v = df["open"], df["high"], df["low"], df["close"], df["volume"]
+    x = float(c.iloc[-1])
 
-    def vote(group, name, buy, sell):
-        votes[name] = (group, int(bool(buy)) - int(bool(sell)))
-
-    def side(group, name, a, b):
-        vote(group, name, a > b, a < b)
-
-    def last(s):
-        return s.iloc[-1]
-
-    for n in (5, 9, 10, 15, 20, 30, 50, 100, 150, 200):
-        side("trend", f"SMA{n}", x, last(c.rolling(n).mean()))
-        side("trend", f"EMA{n}", x, last(ema(c, n)))
-    for a, b in ((5, 13), (8, 21), (9, 15), (9, 21), (12, 26), (20, 50),
-                 (21, 55), (50, 100), (50, 200), (100, 200)):
-        side("trend", f"Cross{a}/{b}", last(ema(c, a)), last(ema(c, b)))
-    for n in (9, 14, 21, 34, 55):
-        w = wma(c, n)
-        hull = wma(2 * wma(c, n // 2) - w, int(n ** 0.5))
-        side("trend", f"WMA{n}", x, last(w))
-        side("trend", f"HMA{n}", hull.iloc[-1], hull.iloc[-2])
-
+    # ATR (14) for SL / Targets
     tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
-    atr = last(rma(tr, 14))
-    d = c.diff()
+    atr = float(tr.ewm(alpha=1/14, adjust=False).mean().iloc[-1])
+    if np.isnan(atr) or atr <= 0:
+        return None
+
+    # 1. VWMA (20) & Slope
+    vwma20 = calc_vwma(c, v, 20)
+    vwma_val = float(vwma20.iloc[-1])
+    vwma_prev = float(vwma20.iloc[-2])
+
+    # 2. Linear Regression Slope (20)
+    lr_slope = linear_reg_slope(c, 20)
+
+    # 3. Statistical Z-Score (20)
+    mean20 = float(c.rolling(20).mean().iloc[-1])
+    std20 = float(c.rolling(20).std().iloc[-1])
+    zscore = (x - mean20) / std20 if std20 > 0 else 0.0
+
+    # 4. CCI (20)
     tp = (h + l + c) / 3
-    for n in (7, 9, 14, 21, 28):
-        rsi = last(100 * rma(d.clip(lower=0), n) / rma(d.abs(), n))
-        vote("momentum", f"RSI{n}", 50 < rsi < 75, 25 < rsi < 50)
-    for n in (9, 14, 21, 34):
-        hi, lo = h.rolling(n).max(), l.rolling(n).min()
-        k = 100 * (c - lo) / (hi - lo)
-        side("momentum", f"Stoch{n}", last(k), last(k.rolling(3).mean()))
-        side("momentum", f"WilliamsR{n}", last(k), 50)
-        mean = tp.rolling(n).mean()
-        side("momentum", f"CCI{n}", tp.iloc[-1], last(mean))
-    for n in (3, 5, 10, 14, 20, 30):
-        side("momentum", f"ROC{n}", x, c.iloc[-1 - n])
-    for a, b, s in ((12, 26, 9), (5, 35, 5), (8, 17, 9)):
-        m = ema(c, a) - ema(c, b)
-        side("momentum", f"MACD{a}", last(m), last(ema(m, s)))
-    for n in (9, 15, 21):
-        t = ema(ema(ema(c, n), n), n)
-        side("momentum", f"TRIX{n}", t.iloc[-1], t.iloc[-2])
+    tp_ma = tp.rolling(20).mean()
+    tp_mad = tp.rolling(20).apply(lambda y: np.abs(y - y.mean()).mean(), raw=True).replace(0, np.nan)
+    cci = (tp - tp_ma) / (0.015 * tp_mad)
+    cci_now, cci_prev = float(cci.iloc[-1]), float(cci.iloc[-2])
+
+    # 5. Awesome Oscillator (5/34)
     med = (h + l) / 2
-    side("momentum", "AwesomeOsc", last(med.rolling(5).mean()), last(med.rolling(34).mean()))
+    ao = med.rolling(5).mean() - med.rolling(34).mean()
+    ao_now, ao_prev = float(ao.iloc[-1]), float(ao.iloc[-2])
 
-    up, dn = h.diff(), -l.diff()
-    for n in (10, 14, 20):
-        pdi = last(rma(up.where((up > dn) & (up > 0), 0), n))
-        mdi = last(rma(dn.where((dn > up) & (dn > 0), 0), n))
-        side("trend", f"DMI{n}", pdi, mdi)
-    for n in (14, 25, 50):
-        side("trend", f"Aroon{n}", np.argmax(h.iloc[-n:].values), np.argmin(l.iloc[-n:].values))
-    for n in (10, 20, 30, 55):
-        side("trend", f"Donchian{n}", x, (last(h.rolling(n).max()) + last(l.rolling(n).min())) / 2)
-    for n in (10, 20, 50):
-        mid, sd = last(c.rolling(n).mean()), last(c.rolling(n).std())
-        vote("breakout", f"Bollinger{n}", x > mid + 2 * sd, x < mid - 2 * sd)
-        vote("breakout", f"Keltner{n}", x > last(ema(c, n)) + 1.5 * atr,
-             x < last(ema(c, n)) - 1.5 * atr)
-    mid = lambda n: (h.rolling(n).max() + l.rolling(n).min()) / 2
-    side("trend", "Ichimoku TK", last(mid(9)), last(mid(26)))
-    side("trend", "Ichimoku Cloud", x, ((mid(9) + mid(26)) / 2).iloc[-27])
-    side("trend", "Ichimoku SpanB", x, mid(52).iloc[-27])
+    # 6. Williams %R (14)
+    hh14 = h.rolling(14).max()
+    ll14 = l.rolling(14).min()
+    willr = -100 * (hh14 - c) / (hh14 - ll14).replace(0, np.nan)
+    willr_now = float(willr.iloc[-1])
 
-    flow = ((c - l) - (h - c)) / (h - l).replace(0, np.nan) * v
-    for n in (14, 20, 30):
-        side("volume", f"CMF{n}", flow.iloc[-n:].sum(), 0)
-        side("volume", f"VWAP{n}", x, (tp * v).iloc[-n:].sum() / v.iloc[-n:].sum())
-        mf = (tp * v) * np.sign(tp.diff())
-        side("volume", f"MFI{n}", mf.iloc[-n:].sum(), 0)
-    obv = (np.sign(d).fillna(0) * v).cumsum()
-    for n in (10, 20, 50):
-        side("volume", f"OBV{n}", last(obv), last(ema(obv, n)))
-    spike = v.iloc[-1] > 1.5 * v.iloc[-21:-1].mean()
-    vote("volume", "VolumeSpike", spike and x > o.iloc[-1], spike and x < o.iloc[-1])
+    # 7. Rate of Change (ROC 10)
+    roc = float(c.pct_change(10).iloc[-1] * 100)
 
-    # Smart Money + price action
-    for n in (10, 20, 50):
-        sup, res = l.iloc[-n - 1:-1].min(), h.iloc[-n - 1:-1].max()
-        vote("smc", f"LiquiditySweep{n}", l.iloc[-1] < sup < x, h.iloc[-1] > res > x)
-        vote("smc", f"BOS{n}", x > res, x < sup)
-    trend_up = c.iloc[-30] < c.iloc[-6]
-    vote("smc", "CHoCH", not trend_up and x > h.iloc[-8:-1].max(),
-         trend_up and x < l.iloc[-8:-1].min())
-    bull_gap = any(l.iloc[i] > h.iloc[i - 2] and l.iloc[-1] <= l.iloc[i] and x > h.iloc[i - 2]
-                   for i in range(-8, -1))
-    bear_gap = any(h.iloc[i] < l.iloc[i - 2] and h.iloc[-1] >= h.iloc[i] and x < l.iloc[i - 2]
-                   for i in range(-8, -1))
-    vote("smc", "FVG Retest", bull_gap, bear_gap)
-    ob_bull = ob_bear = False
-    for i in range(-30, -3):
-        if c.iloc[i] < o.iloc[i] and c.iloc[i + 2] - h.iloc[i] > atr:
-            ob_bull |= l.iloc[-1] <= h.iloc[i] and x > l.iloc[i]
-        if c.iloc[i] > o.iloc[i] and l.iloc[i] - c.iloc[i + 2] > atr:
-            ob_bear |= h.iloc[-1] >= l.iloc[i] and x < h.iloc[i]
-    vote("smc", "OrderBlock", ob_bull, ob_bear)
-    support, resist = l.iloc[-50:-1].min(), h.iloc[-50:-1].max()
-    vote("smc", "DemandZone", l.iloc[-1] <= support + 0.5 * atr and x > o.iloc[-1],
-         h.iloc[-1] >= resist - 0.5 * atr and x < o.iloc[-1])
-    a_l, b_l = l.iloc[-40:-20].min(), l.iloc[-20:-1].min()
-    a_h, b_h = h.iloc[-40:-20].max(), h.iloc[-20:-1].max()
-    vote("smc", "DoubleBottom/Top", abs(a_l - b_l) < 0.3 * atr and x > c.iloc[-5],
-         abs(a_h - b_h) < 0.3 * atr and x < c.iloc[-5])
+    # 8. Volume Ratio & Price Action Close
+    vol_ma = float(v.rolling(20).mean().iloc[-1])
+    vol_ratio = float(v.iloc[-1]) / vol_ma if vol_ma > 0 else 1.0
+    support = float(l.iloc[-40:-1].min())
+    resist = float(h.iloc[-40:-1].max())
 
-    body = c - o
-    size = body.abs().iloc[-1]
-    upper = h.iloc[-1] - max(o.iloc[-1], x)
-    lower = min(o.iloc[-1], x) - l.iloc[-1]
-    b1, b2, b3 = body.iloc[-1], body.iloc[-2], body.iloc[-3]
-    vote("candle", "Engulfing", b2 < 0 < b1 and b1 > -b2, b1 < 0 < b2 and -b1 > b2)
-    vote("candle", "Hammer/ShootingStar", lower > 2 * size > 0 and upper < size,
-         upper > 2 * size > 0 and lower < size)
-    vote("candle", "Morning/EveningStar", b3 < 0 and abs(b2) < 0.5 * -b3 and b1 > 0.5 * -b3,
-         b3 > 0 and abs(b2) < 0.5 * b3 and -b1 > 0.5 * b3)
-    vote("candle", "3Soldiers/Crows", min(b1, b2, b3) > 0, max(b1, b2, b3) < 0)
-    vote("candle", "Marubozu", b1 > atr and upper + lower < 0.2 * size,
-         -b1 > atr and upper + lower < 0.2 * size)
+    # 10-Point Unique Quant Checklist (Zero Overlap with Bots 1, 3, 4, 5)
+    buy_checks = [
+        lr_slope > 0,                        # Linear Regression Uptrend
+        x > vwma_val and vwma_val > vwma_prev, # Rising VWMA Support
+        0.0 <= zscore <= 2.2,                # Healthy Statistical Up-Move
+        cci_now > 50 and cci_now > cci_prev, # CCI Bullish Momentum
+        ao_now > 0 and ao_now > ao_prev,     # Awesome Osc Accelerating Up
+        -50 < willr_now < -5,                # Williams %R Bull Zone
+        roc > 0.2,                           # Positive Rate of Change
+        vol_ratio >= 1.15,                   # Above Average Volume
+        x > float(o.iloc[-1]),               # Bullish Candle Close
+        (resist - x) > (1.5 * atr),          # Room to Resistance
+    ]
 
-    # ---------------- STRICT 95%+ CONFIRMATION ----------------
-    for s, label in ((1, "BUY"), (-1, "SELL")):
-        def share(group):
-            g = [val for grp, val in votes.values() if grp == group]
-            return sum(val == s for val in g) / len(g)
+    sell_checks = [
+        lr_slope < 0,                        # Linear Regression Downtrend
+        x < vwma_val and vwma_val < vwma_prev, # Falling VWMA Resistance
+        -2.2 <= zscore <= 0.0,               # Healthy Statistical Down-Move
+        cci_now < -50 and cci_now < cci_prev,# CCI Bearish Momentum
+        ao_now < 0 and ao_now < ao_prev,     # Awesome Osc Accelerating Down
+        -95 < willr_now < -50,               # Williams %R Bear Zone
+        roc < -0.2,                          # Negative Rate of Change
+        vol_ratio >= 1.15,                   # Above Average Volume
+        x < float(o.iloc[-1]),               # Bearish Candle Close
+        (x - support) > (1.5 * atr),         # Room to Support
+    ]
 
-        smc = [n for n, (grp, val) in votes.items() if grp in ("smc", "candle") and val == s]
-        smc_main = [n for n in smc if votes[n][0] == "smc"]
-        total = sum(val == s for _, val in votes.values())
-        match_pct = (total / len(votes)) * 100
-        if not (match_pct >= 95.0 and share("trend") >= 0.85
-                and share("momentum") >= 0.80 and share("volume") >= 0.70
-                and len(smc_main) >= 2 and len(smc) >= 3):
+    buy_pct = (sum(buy_checks) / len(buy_checks)) * 100
+    sell_pct = (sum(sell_checks) / len(sell_checks)) * 100
+
+    for side, pct, s in (("BUY", buy_pct, 1), ("SELL", sell_pct, -1)):
+        if pct < MIN_CONFIDENCE_PCT:
             continue
         risk = atr * 2.0
-        level = resist if s == 1 else support
-        if 0 < (level - x) * s < risk:      # aage turant deewar hai
-            continue
-        return {"side": label, "entry": x, "sl": x - s * risk,
-                "targets": [x + s * m * risk for m in (1.5, 2.5, 3.5)],
-                "support": support, "resist": resist, "match": total,
-                "count": len(votes), "match_pct": round(match_pct, 1),
-                "setup": ", ".join(smc[:4])}
+        return {
+            "side": side,
+            "entry": x,
+            "sl": x - s * risk,
+            "targets": [x + s * m * risk for m in (1.5, 2.5, 3.5)],
+            "support": support,
+            "resist": resist,
+            "match": sum(buy_checks if s == 1 else sell_checks),
+            "count": 10,
+            "match_pct": round(pct, 1),
+            "setup": f"LinReg + VWMA + Z:{zscore:.2f} | CCI:{cci_now:.0f} | %R:{willr_now:.0f} | ROC:{roc:.2f}% | Vol:{vol_ratio:.2f}x"
+        }
     return None
 
 
@@ -315,26 +293,23 @@ def scan(market, btc_trend):
     exch, name, pair = market
     try:
         dfs = {}
-        # CoinDCX 4h interval support nahi karta, isliye 1h/30m/15m fetch karke 4h khud banayein
-        for tf_str, tf_m in [("1h", 60), ("30m", 30), ("15m", 15)]:
+        # CoinDCX sirf 1h aur 15m fetch karein (30m aur 4h resample honge -> ZERO 422 error)
+        for tf_str, tf_m in [("1h", 60), ("15m", 15)]:
             df_tf = dcx_candles(pair, interval=tf_str, tf_min=tf_m, limit=250) if exch == "CoinDCX" else cs_candles(pair, tf_min=tf_m, limit=250)
-            time.sleep(0.25)  # Rate limit safe delay
+            time.sleep(0.25)
             if df_tf is None:
                 return "skip"
             dfs[tf_str] = df_tf
 
-        # Resample 1h -> 4h (OHLCV)
-        df_4h = dfs["1h"].copy()
-        df_4h["dt"] = pd.to_datetime(df_4h["time"], unit="ms")
-        df_4h = df_4h.set_index("dt").resample("4h").agg({
-            "time": "first",
-            "open": "first",
-            "high": "max",
-            "low": "min",
-            "close": "last",
-            "volume": "sum"
-        }).dropna().reset_index(drop=True)
-        if len(df_4h) < 55:
+        # 15m -> 30m resample
+        df_30m = resample_ohlcv(dfs["15m"], "30min")
+        if len(df_30m) < 50:
+            return "skip"
+        dfs["30m"] = df_30m
+
+        # 1h -> 4h resample
+        df_4h = resample_ohlcv(dfs["1h"], "4h")
+        if len(df_4h) < 50:
             return "skip"
         dfs["4h"] = df_4h
 
@@ -360,7 +335,7 @@ def scan(market, btc_trend):
         if value < (500000 if name.endswith("INR") else 6000):
             return "skip"
 
-        sig = analyze(df)
+        sig = analyze_quant(df)
         if not sig or sig["side"] != mtf_side:
             return "none"
         return dict(sig, exch=exch, name=name)
@@ -412,7 +387,7 @@ def main():
 
         buy = s["side"] == "BUY"
         send("\n".join([
-            f"📊 <b>[BOT 2: CRYPTO SCANNER] ({s['match_pct']}%)</b>",
+            f"📊 <b>[BOT 2: QUANT STAT + MOMENTUM PRO] ({s['match_pct']}%)</b>",
             f"{'🟢' if buy else '🔴'} <b>{s['exch']} {html.escape(s['name'])} — {s['side']}</b>",
             f"📈 MTF: 4/4 (4h/1h/30m/15m) | BTC 1h: {btc_txt}",
             "" if buy else "(Spot: holding ho to niklo, short nahi)",
@@ -420,7 +395,7 @@ def main():
             *[f"🎯 T{i} ({r}R): {p(t)}" for i, (r, t) in enumerate(zip((1.5, 2.5, 3.5), s["targets"]), 1)],
             f"🛡️ SL (2.0x ATR): {p(s['sl'])}",
             f"🧱 Support: {p(s['support'])} | Resistance: {p(s['resist'])}",
-            f"📊 {s['match']}/{s['count']} indicators saath",
+            f"📊 {s['match']}/{s['count']} Quant Checks Passed",
             f"📐 {s['setup']}",
             f"⏰ {TF_MIN} min candle"]))
         state["last_signals"][key] = now
