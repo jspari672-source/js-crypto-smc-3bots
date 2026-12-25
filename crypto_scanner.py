@@ -5,10 +5,9 @@ from urllib.parse import urlencode, unquote_plus
 import numpy as np, pandas as pd, requests
 
 # ============================================================
-# [BOT 2: QUANT STAT + MOMENTUM PRO]
-# Unique Strategy: Linear Regression + Z-Score + CCI + Awesome Osc
-#                  + Williams %R + ROC + VWMA + Volume Spike
-# Top 50 Coins | 4/4 MTF (4h/1h/30m/15m) | BTC 1h Filter | 95%+
+# [BOT 2: A-to-Z QUANT STAT + SMC + VWAP PRO — SELL ONLY]
+# Top Indicators + Full Strategy (12-Point Bearish Checklist)
+# ALL Active CoinDCX / CoinSwitch Coins | 4/4 MTF | BTC 1h BEARISH | 95%+
 # ============================================================
 
 TOKEN = (os.getenv("TELEGRAM_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
@@ -19,7 +18,7 @@ CS_SECRET = os.getenv("COINSWITCH_SECRET_KEY", "").strip()
 STATE_FILE = "crypto_scanner_state.json"
 TF_MIN = 15                  # Entry candle: 15m
 MTF_TIMEFRAMES = [("4h", 240), ("1h", 60), ("30m", 30), ("15m", 15)]
-MAX_COINS = 50               # Top 50 coins scan honge
+MAX_COINS = None             # None = A to Z sabhi active coins scan honge
 MAX_SIGNALS = 1              # Ek run mein #1 sabse strong signal
 MAX_DAILY_SIGNALS = 6        # Din mein max 6 confirmed signals
 COOLDOWN_MINUTES = 180       # 3 ghante tak ek coin repeat nahi hoga
@@ -83,17 +82,21 @@ def resample_ohlcv(df, rule):
     return out
 
 
-# ---------------- DATA ----------------
+# ---------------- DATA (A TO Z COINS) ----------------
 def dcx_markets():
     best = {}
+    skip_coins = {"USDC", "FDUSD", "TUSD", "DAI", "BUSD", "USDD"}
     for m in get_json("https://api.coindcx.com/exchange/v1/markets_details"):
         quote = m.get("base_currency_short_name")
         coin = m.get("target_currency_short_name")
         if m.get("status") != "active" or quote not in ("INR", "USDT"):
             continue
+        if not coin or coin.upper() in skip_coins or coin.upper().endswith(("UP", "DOWN", "3L", "3S", "5L", "5S")):
+            continue
         if coin not in best or quote == "INR":
             best[coin] = ("CoinDCX", f"{coin}/{quote}", m["pair"])
-    return list(best.values())[:MAX_COINS]
+    out = list(best.values())
+    return out if MAX_COINS is None else out[:MAX_COINS]
 
 
 def dcx_candles(pair, interval="15m", tf_min=15, limit=300):
@@ -116,7 +119,8 @@ def cs_get(path, params):
 def cs_markets():
     data = cs_get("/trade/api/v2/coins", {"exchange": "coinswitchx"})["data"]
     syms = data.get("coinswitchx", []) if isinstance(data, dict) else data
-    return [("CoinSwitch", s, s) for s in syms][:MAX_COINS]
+    out = [("CoinSwitch", s, s) for s in syms]
+    return out if MAX_COINS is None else out[:MAX_COINS]
 
 
 def cs_candles(sym, tf_min=15, limit=300):
@@ -129,7 +133,7 @@ def cs_candles(sym, tf_min=15, limit=300):
                         "start_time": "time"}, tf_min=tf_min)
 
 
-# ---------------- UNIQUE QUANT INDICATORS ----------------
+# ---------------- TOP INDICATORS & SMC ENGINE ----------------
 def linear_reg_slope(series, window=20):
     y = series.iloc[-window:].values
     if len(y) < window or np.isnan(y).any():
@@ -141,6 +145,24 @@ def linear_reg_slope(series, window=20):
 
 def calc_vwma(close, volume, period=20):
     return (close * volume).rolling(period).sum() / volume.rolling(period).sum().replace(0, np.nan)
+
+
+def has_bearish_smc(df):
+    if len(df) < 30:
+        return False, "None"
+    last = df.iloc[-1]
+    prev = df.iloc[-2]
+    p2 = df.iloc[-3]
+    sw_low = df["low"].iloc[-22:-2].min()
+    tags = []
+    if last["close"] < sw_low:
+        tags.append("BOS")
+    if p2["low"] > last["high"]:
+        tags.append("FVG")
+    avg_rng = (df["high"] - df["low"]).iloc[-15:-1].mean()
+    if prev["close"] > prev["open"] and last["close"] < last["open"] and (last["open"] - last["close"]) > 1.1 * avg_rng:
+        tags.append("OB")
+    return (len(tags) > 0), ("+".join(tags) if tags else "None")
 
 
 def get_tf_bias(df):
@@ -177,13 +199,14 @@ def get_btc_1h_trend():
     return 0
 
 
-def analyze_quant(df):
+def analyze_top_strategy_sell(df):
     o, h, l, c, v = df["open"], df["high"], df["low"], df["close"], df["volume"]
     x = float(c.iloc[-1])
 
     # ATR (14) for SL / Targets
     tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
-    atr = float(tr.ewm(alpha=1/14, adjust=False).mean().iloc[-1])
+    atr_s = tr.ewm(alpha=1/14, adjust=False).mean()
+    atr = float(atr_s.iloc[-1])
     if np.isnan(atr) or atr <= 0:
         return None
 
@@ -221,59 +244,70 @@ def analyze_quant(df):
     # 7. Rate of Change (ROC 10)
     roc = float(c.pct_change(10).iloc[-1] * 100)
 
-    # 8. Volume Ratio & Price Action Close
+    # 8. VWAP (rolling 48)
+    vwap = (tp * v).rolling(48).sum() / v.rolling(48).sum().replace(0, np.nan)
+    vwap_now = float(vwap.iloc[-1])
+
+    # 9. RSI (14)
+    delta = c.diff()
+    gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
+    rs = gain / loss.replace(0, np.nan)
+    rsi_now = float((100 - (100 / (1 + rs))).iloc[-1])
+
+    # 10. ADX (14)
+    plus_dm = (h - h.shift(1)).clip(lower=0)
+    minus_dm = (l.shift(1) - l).clip(lower=0)
+    plus_dm = np.where(plus_dm > minus_dm, plus_dm, 0.0)
+    minus_dm = np.where(minus_dm > plus_dm, minus_dm, 0.0)
+    tr14 = atr_s.replace(0, np.nan)
+    pdi = 100 * pd.Series(plus_dm, index=df.index).ewm(alpha=1/14, adjust=False).mean() / tr14
+    mdi = 100 * pd.Series(minus_dm, index=df.index).ewm(alpha=1/14, adjust=False).mean() / tr14
+    dx = 100 * (pdi - mdi).abs() / (pdi + mdi).replace(0, np.nan)
+    adx_now = float(dx.ewm(alpha=1/14, adjust=False).mean().iloc[-1])
+
+    # 11. Volume Ratio & Price Action Levels
     vol_ma = float(v.rolling(20).mean().iloc[-1])
     vol_ratio = float(v.iloc[-1]) / vol_ma if vol_ma > 0 else 1.0
     support = float(l.iloc[-40:-1].min())
     resist = float(h.iloc[-40:-1].max())
 
-    # 10-Point Unique Quant Checklist (Zero Overlap with Bots 1, 3, 4, 5)
-    buy_checks = [
-        lr_slope > 0,                        # Linear Regression Uptrend
-        x > vwma_val and vwma_val > vwma_prev, # Rising VWMA Support
-        0.0 <= zscore <= 2.2,                # Healthy Statistical Up-Move
-        cci_now > 50 and cci_now > cci_prev, # CCI Bullish Momentum
-        ao_now > 0 and ao_now > ao_prev,     # Awesome Osc Accelerating Up
-        -50 < willr_now < -5,                # Williams %R Bull Zone
-        roc > 0.2,                           # Positive Rate of Change
-        vol_ratio >= 1.15,                   # Above Average Volume
-        x > float(o.iloc[-1]),               # Bullish Candle Close
-        (resist - x) > (1.5 * atr),          # Room to Resistance
-    ]
+    # 12. SMC Bearish Structure (BOS / FVG / OB)
+    smc_ok, smc_tags = has_bearish_smc(df)
 
+    # 12-Point Top Indicators + Full Strategy SELL Checklist (NO BUY)
     sell_checks = [
-        lr_slope < 0,                        # Linear Regression Downtrend
-        x < vwma_val and vwma_val < vwma_prev, # Falling VWMA Resistance
-        -2.2 <= zscore <= 0.0,               # Healthy Statistical Down-Move
-        cci_now < -50 and cci_now < cci_prev,# CCI Bearish Momentum
-        ao_now < 0 and ao_now < ao_prev,     # Awesome Osc Accelerating Down
-        -95 < willr_now < -50,               # Williams %R Bear Zone
-        roc < -0.2,                          # Negative Rate of Change
-        vol_ratio >= 1.15,                   # Above Average Volume
-        x < float(o.iloc[-1]),               # Bearish Candle Close
-        (x - support) > (1.5 * atr),         # Room to Support
+        lr_slope < 0,                                  # 1. Linear Regression Downtrend
+        x < vwma_val and vwma_val < vwma_prev,         # 2. Falling VWMA Resistance
+        -2.2 <= zscore <= 0.0,                         # 3. Healthy Statistical Down-Move
+        cci_now < -50 and cci_now < cci_prev,          # 4. CCI Bearish Momentum
+        ao_now < 0 and ao_now < ao_prev,               # 5. Awesome Osc Accelerating Down
+        -95 < willr_now < -50,                         # 6. Williams %R Bear Zone
+        roc < -0.2,                                    # 7. Negative Rate of Change
+        vol_ratio >= 1.15,                             # 8. Above Average Volume
+        x < vwap_now and (28 < rsi_now < 50),          # 9. Below VWAP + Bearish RSI
+        adx_now >= 18,                                 # 10. Strong Trend Strength (ADX)
+        smc_ok,                                        # 11. SMC Bearish (BOS / FVG / OB)
+        (x < float(o.iloc[-1])) and ((x - support) > 1.5 * atr),  # 12. Bearish Close + Room
     ]
 
-    buy_pct = (sum(buy_checks) / len(buy_checks)) * 100
     sell_pct = (sum(sell_checks) / len(sell_checks)) * 100
+    if sell_pct < MIN_CONFIDENCE_PCT:
+        return None
 
-    for side, pct, s in (("BUY", buy_pct, 1), ("SELL", sell_pct, -1)):
-        if pct < MIN_CONFIDENCE_PCT:
-            continue
-        risk = atr * 2.0
-        return {
-            "side": side,
-            "entry": x,
-            "sl": x - s * risk,
-            "targets": [x + s * m * risk for m in (1.5, 2.5, 3.5)],
-            "support": support,
-            "resist": resist,
-            "match": sum(buy_checks if s == 1 else sell_checks),
-            "count": 10,
-            "match_pct": round(pct, 1),
-            "setup": f"LinReg + VWMA + Z:{zscore:.2f} | CCI:{cci_now:.0f} | %R:{willr_now:.0f} | ROC:{roc:.2f}% | Vol:{vol_ratio:.2f}x"
-        }
-    return None
+    risk = atr * 2.0
+    return {
+        "side": "SELL",
+        "entry": x,
+        "sl": x + risk,
+        "targets": [x - m * risk for m in (1.5, 2.5, 3.5)],
+        "support": support,
+        "resist": resist,
+        "match": sum(sell_checks),
+        "count": 12,
+        "match_pct": round(sell_pct, 1),
+        "setup": f"SMC:{smc_tags} | VWAP+RSI:{rsi_now:.0f} | ADX:{adx_now:.0f} | Z:{zscore:.2f} | CCI:{cci_now:.0f} | Vol:{vol_ratio:.2f}x"
+    }
 
 
 # ---------------- RUN ----------------
@@ -292,51 +326,41 @@ def send(text):
 def scan(market, btc_trend):
     exch, name, pair = market
     try:
+        # STRICT SELL ONLY: Sirf jab BTC 1h BEARISH (-1) ho (BTC & Gold ko chhodkar)
+        base = name.split("/")[0].upper()
+        if base not in ("BTC", "PAXG", "XAUT") and btc_trend != -1:
+            return "none"
+
         dfs = {}
-        # CoinDCX sirf 1h aur 15m fetch karein (30m aur 4h resample honge -> ZERO 422 error)
         for tf_str, tf_m in [("1h", 60), ("15m", 15)]:
             df_tf = dcx_candles(pair, interval=tf_str, tf_min=tf_m, limit=250) if exch == "CoinDCX" else cs_candles(pair, tf_min=tf_m, limit=250)
-            time.sleep(0.25)
+            time.sleep(0.15)
             if df_tf is None:
                 return "skip"
             dfs[tf_str] = df_tf
 
-        # 15m -> 30m resample
         df_30m = resample_ohlcv(dfs["15m"], "30min")
         if len(df_30m) < 50:
             return "skip"
         dfs["30m"] = df_30m
 
-        # 1h -> 4h resample
         df_4h = resample_ohlcv(dfs["1h"], "4h")
         if len(df_4h) < 50:
             return "skip"
         dfs["4h"] = df_4h
 
-        # 4/4 MTF Alignment (4h, 1h, 30m, 15m)
+        # 4/4 MTF Alignment (Sirf BEARISH — NO BUY)
         biases = [get_tf_bias(dfs[tf_str]) for tf_str, _ in MTF_TIMEFRAMES]
-        if all(b == 1 for b in biases):
-            mtf_side = "BUY"
-        elif all(b == -1 for b in biases):
-            mtf_side = "SELL"
-        else:
+        if not all(b == -1 for b in biases):
             return "none"
-
-        # Strict BTC 1h 2-Side Trend Filter (BULLISH -> BUY only, BEARISH -> SELL only; skip for BTC & Gold)
-        base = name.split("/")[0].upper()
-        if base not in ("BTC", "PAXG", "XAUT"):
-            if mtf_side == "BUY" and btc_trend != 1:
-                return "none"
-            if mtf_side == "SELL" and btc_trend != -1:
-                return "none"
 
         df = dfs["15m"]
         value = (df["close"] * df["volume"]).iloc[-24:].sum()
         if value < (500000 if name.endswith("INR") else 6000):
             return "skip"
 
-        sig = analyze_quant(df)
-        if not sig or sig["side"] != mtf_side:
+        sig = analyze_top_strategy_sell(df)
+        if not sig:
             return "none"
         return dict(sig, exch=exch, name=name)
     except Exception as e:
@@ -354,18 +378,22 @@ def main():
 
     btc_trend = get_btc_1h_trend()
     btc_txt = "BULLISH 🟢" if btc_trend == 1 else ("BEARISH 🔴" if btc_trend == -1 else "NEUTRAL ⚪")
-    logging.info("BTC 1h Trend: %s", btc_txt)
+    logging.info("BTC 1h Trend: %s | Mode: A-to-Z SELL ONLY (Top Indicators + SMC, 95%+)", btc_txt)
+
+    if btc_trend != -1:
+        logging.info("BTC 1h is not BEARISH — pausing altcoin SELL scan.")
+        return
 
     now = time.time()
     results = []
     markets = dcx_markets()
-    logging.info("CoinDCX coins (top %d): %d", MAX_COINS, len(markets))
-    with ThreadPoolExecutor(2) as pool:
+    logging.info("CoinDCX A-to-Z coins selected: %d", len(markets))
+    with ThreadPoolExecutor(3) as pool:
         results += list(pool.map(lambda m: scan(m, btc_trend), markets))
     if CS_KEY and CS_SECRET:
         try:
             cs = cs_markets()
-            logging.info("CoinSwitch coins (top %d): %d", MAX_COINS, len(cs))
+            logging.info("CoinSwitch A-to-Z coins selected: %d", len(cs))
             results += [scan(m, btc_trend) for m in cs]
         except Exception as e:
             logging.error("CoinSwitch error: %s", e)
@@ -385,17 +413,16 @@ def main():
         if (now - state["last_signals"].get(key, 0)) < COOLDOWN_MINUTES * 60:
             continue
 
-        buy = s["side"] == "BUY"
         send("\n".join([
-            f"📊 <b>[BOT 2: QUANT STAT + MOMENTUM PRO] ({s['match_pct']}%)</b>",
-            f"{'🟢' if buy else '🔴'} <b>{s['exch']} {html.escape(s['name'])} — {s['side']}</b>",
+            f"📊 <b>[BOT 2: A-to-Z QUANT + SMC PRO — SELL ONLY] ({s['match_pct']}%)</b>",
+            f"🔴 <b>{s['exch']} {html.escape(s['name'])} — SELL</b>",
             f"📈 MTF: 4/4 (4h/1h/30m/15m) | BTC 1h: {btc_txt}",
-            "" if buy else "(Spot: holding ho to niklo, short nahi)",
+            "(Spot: holding ho to niklo, Futures: Short)",
             f"💰 Entry: {p(s['entry'])}",
             *[f"🎯 T{i} ({r}R): {p(t)}" for i, (r, t) in enumerate(zip((1.5, 2.5, 3.5), s["targets"]), 1)],
             f"🛡️ SL (2.0x ATR): {p(s['sl'])}",
             f"🧱 Support: {p(s['support'])} | Resistance: {p(s['resist'])}",
-            f"📊 {s['match']}/{s['count']} Quant Checks Passed",
+            f"📊 {s['match']}/{s['count']} Top Strategy Checks Passed",
             f"📐 {s['setup']}",
             f"⏰ {TF_MIN} min candle"]))
         state["last_signals"][key] = now
