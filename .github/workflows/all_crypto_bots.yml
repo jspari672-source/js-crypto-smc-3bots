@@ -1,4 +1,4 @@
-name: Run All 5 Crypto Bots 24x7
+name: Run All 6 Crypto Bots 24x7
 
 on:
   schedule:
@@ -7,6 +7,7 @@ on:
     - cron: '6,21,36,51 * * * *'   # Bot 3: mega_pa_bot.py
     - cron: '9,24,39,54 * * * *'   # Bot 4: crypto_mtf_master.py
     - cron: '12,27,42,57 * * * *'  # Bot 5: crypto_reversal_master.py
+    - cron: '1,16,31,46 * * * *'   # Bot 6: js_godmode_bot_v3.py
   workflow_dispatch:
 
 permissions:
@@ -78,6 +79,16 @@ jobs:
         run: |
           echo "=== Running crypto_reversal_master.py ==="
           timeout 120 python crypto_reversal_master.py || echo "crypto_reversal_master.py error"
+
+      - name: Run Bot 6 (js_godmode_bot_v3.py)
+        if: github.event.schedule == '1,16,31,46 * * * *' || github.event_name == 'workflow_dispatch'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          EXCHANGE_NAME: kucoin
+        run: |
+          echo "=== Running js_godmode_bot_v3.py ==="
+          timeout 120 python js_godmode_bot_v3.py || echo "js_godmode_bot_v3.py error"
 
       - name: Save State
         run: |
