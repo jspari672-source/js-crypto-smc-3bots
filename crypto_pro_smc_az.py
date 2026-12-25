@@ -8,9 +8,8 @@ import ccxt
 from datetime import datetime, timezone
 
 # ============================================================
-# [BOT 1: ICHIMOKU + TTM SQUEEZE + MONEY FLOW PRO]
-# Completely Unique Strategy (Different from Bots 2, 3, 4, 5)
-# Top 50 Coins | 4/4 MTF (4h/1h/30m/15m) | BTC 1h Filter | 95%+
+# [BOT 1: A-to-Z ICHIMOKU + SQUEEZE + SMC + VWAP PRO — BUY ONLY]
+# All Active Liquid CoinDCX USDT Coins | 4/4 MTF | BTC 1h Filter | 95%+
 # ============================================================
 
 TELEGRAM_BOT_TOKEN = (os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN") or "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
@@ -23,15 +22,14 @@ BTC_FILTER_TF = "1h"
 
 COOLDOWN_MINUTES = 180           # 3 ghante tak ek coin repeat nahi hoga
 MAX_DAILY_SIGNALS = 6            # Din mein max 6 confirmed signals
-MAX_COINS_TO_SCAN = 50           # Top 50 CoinDCX/CoinSwitch USDT coins
-MIN_24H_VOLUME_USDT = 1_000_000  # Low-volume coins skip
+MIN_24H_VOLUME_USDT = 1_000_000  # Fake/low-volume coins skip (safety)
 MIN_CONFIDENCE_PCT = 95.0        # 95%+ strict confirmation
 
 exchange = ccxt.kucoin({"enableRateLimit": True})
 
 
-# ================= FETCH TOP 50 COINDCX / COINSWITCH COINS =================
-def get_coindcx_coinswitch_symbols():
+# ================= FETCH A-to-Z ACTIVE COINDCX USDT COINS =================
+def get_all_coindcx_symbols():
     coindcx_bases = set()
     try:
         resp = requests.get("https://api.coindcx.com/exchange/v1/markets_details", timeout=10)
@@ -61,8 +59,9 @@ def get_coindcx_coinswitch_symbols():
         if vol >= MIN_24H_VOLUME_USDT:
             selected.append((sym, vol))
 
+    # Highest volume first (A-to-Z sabhi active liquid coins)
     selected.sort(key=lambda x: x[1], reverse=True)
-    symbols = [s for s, _ in selected[:MAX_COINS_TO_SCAN]]
+    symbols = [s for s, _ in selected]
 
     if not symbols:
         symbols = [
@@ -72,7 +71,7 @@ def get_coindcx_coinswitch_symbols():
             "NEAR/USDT", "UNI/USDT", "LTC/USDT", "SHIB/USDT", "AAVE/USDT",
             "PAXG/USDT", "XAUT/USDT"
         ]
-    print(f"Total coins selected for scanning: {len(symbols)}")
+    print(f"Total A-to-Z liquid coins selected for scanning: {len(symbols)}")
     return symbols
 
 
@@ -96,7 +95,7 @@ def save_state(state):
 
 
 def send_telegram(message):
-    if not TELEGRAM_BOT_TOKEN or "YOUR_" in TELEGRAM_BOT_TOKEN:
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         print(message)
         return
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
@@ -111,7 +110,7 @@ def send_telegram(message):
         print(f"Telegram error: {e}")
 
 
-# ================= UNIQUE INDICATORS ENGINE =================
+# ================= TOP INDICATORS ENGINE =================
 def wma(series, period):
     weights = np.arange(1, period + 1)
     return series.rolling(period).apply(lambda x: np.dot(x, weights) / weights.sum(), raw=True)
@@ -219,10 +218,39 @@ def fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=220):
     # 10. Parabolic SAR
     df["psar"] = calc_psar(h, l)
 
+    # 11. VWAP (rolling 48)
+    df["vwap"] = (tp * v).rolling(48).sum() / v.rolling(48).sum().replace(0, np.nan)
+
+    # 12. RSI (14)
+    delta = c.diff()
+    gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
+    rs = gain / loss.replace(0, np.nan)
+    df["rsi"] = 100 - (100 / (1 + rs))
+
     return df
 
 
-# ================= MTF BIAS & BTC 1H FILTER (ICHIMOKU + HMA) =================
+# ================= SMC BULLISH CHECK (BOS / FVG / OB) =================
+def has_bullish_smc(df):
+    if len(df) < 30:
+        return False, "None"
+    last = df.iloc[-2]
+    prev = df.iloc[-3]
+    p2 = df.iloc[-4]
+    sw_high = df["high"].iloc[-22:-3].max()
+    tags = []
+    if last["close"] > sw_high:
+        tags.append("BOS")
+    if p2["high"] < last["low"]:
+        tags.append("FVG")
+    avg_rng = (df["high"] - df["low"]).iloc[-15:-2].mean()
+    if prev["close"] < prev["open"] and last["close"] > last["open"] and (last["close"] - last["open"]) > 1.1 * avg_rng:
+        tags.append("OB")
+    return (len(tags) > 0), ("+".join(tags) if tags else "None")
+
+
+# ================= MTF BIAS & BTC 1H FILTER =================
 def get_tf_bias(df):
     c = df.iloc[-2]
     p = df.iloc[-3]
@@ -252,7 +280,7 @@ def get_btc_1h_trend():
         return 0
 
 
-# ================= SCANNER =================
+# ================= SCANNER (BUY ONLY) =================
 def scan_symbol(symbol, state, btc_trend):
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     daily = state.setdefault("daily", {})
@@ -263,26 +291,20 @@ def scan_symbol(symbol, state, btc_trend):
     if (now - state["last_signals"].get(symbol, 0)) < COOLDOWN_MINUTES * 60:
         return
 
+    # BUY ONLY: Sirf tab scan karo jab BTC 1h BULLISH ho
+    if symbol not in ("BTC/USDT", "PAXG/USDT", "XAUT/USDT") and btc_trend != 1:
+        return
+
     # Fetch 4 Timeframes: 4h, 1h, 30m, 15m
     dfs = {}
     for tf in MTF_TIMEFRAMES:
         dfs[tf] = fetch_ohlcv(symbol, tf, limit=220 if tf == TIMEFRAME else 120)
-        time.sleep(0.15)  # Rate-limit safe delay
+        time.sleep(0.1)  # Rate-limit safe delay
 
     mtf_biases = [get_tf_bias(dfs[tf]) for tf in MTF_TIMEFRAMES]
-    if all(b == 1 for b in mtf_biases):
-        mtf_side = "BUY"
-    elif all(b == -1 for b in mtf_biases):
-        mtf_side = "SELL"
-    else:
+    # Sirf 4/4 BULLISH alignment allow (NO SELL)
+    if not all(b == 1 for b in mtf_biases):
         return
-
-    # Strict BTC 1h 2-Side Trend Filter (BULLISH -> BUY only, BEARISH -> SELL only; skip for BTC & Gold)
-    if symbol not in ("BTC/USDT", "PAXG/USDT", "XAUT/USDT"):
-        if mtf_side == "BUY" and btc_trend != 1:
-            return
-        if mtf_side == "SELL" and btc_trend != -1:
-            return
 
     df = dfs[TIMEFRAME]
     c = df.iloc[-2]
@@ -294,64 +316,41 @@ def scan_symbol(symbol, state, btc_trend):
         return
 
     cloud_top = max(float(c["senkou_a"]), float(c["senkou_b"]))
-    cloud_bot = min(float(c["senkou_a"]), float(c["senkou_b"]))
     recent_squeeze = bool(df["squeeze_on"].iloc[-6:-1].any())
+    smc_ok, smc_tags = has_bullish_smc(df)
 
-    # Unique 10-Point Institutional Checklist
+    # 12-Point Institutional BUY Strategy Checklist
     buy_checks = [
-        price > cloud_top,                        # Ichimoku Cloud Breakout
-        c["tenkan"] > c["kijun"],                 # TK Bullish Cross
-        c["hma21"] > p["hma21"] and price > c["hma21"],  # HMA Rising
-        c["sqz_mom"] > 0 and c["sqz_mom"] > p["sqz_mom"], # TTM Momentum Up
-        c["cmf"] > 0.05,                          # Smart Money Inflow (CMF)
-        c["mfi"] > 52 and c["mfi"] < 80,          # MFI Buying Strength
-        c["aroon_up"] > c["aroon_dn"] and c["aroon_up"] >= 60, # Aroon Trend
-        c["trix"] > p["trix"],                    # TRIX Accelerating Up
-        price > c["psar"],                        # Parabolic SAR Bullish
-        (recent_squeeze or price >= c["don_high"] * 0.998),    # Squeeze/Donchian Release
-    ]
-
-    sell_checks = [
-        price < cloud_bot,                        # Ichimoku Cloud Breakdown
-        c["tenkan"] < c["kijun"],                 # TK Bearish Cross
-        c["hma21"] < p["hma21"] and price < c["hma21"],  # HMA Falling
-        c["sqz_mom"] < 0 and c["sqz_mom"] < p["sqz_mom"], # TTM Momentum Down
-        c["cmf"] < -0.05,                         # Smart Money Outflow (CMF)
-        c["mfi"] < 48 and c["mfi"] > 20,          # MFI Selling Pressure
-        c["aroon_dn"] > c["aroon_up"] and c["aroon_dn"] >= 60, # Aroon Trend Down
-        c["trix"] < p["trix"],                    # TRIX Accelerating Down
-        price < c["psar"],                        # Parabolic SAR Bearish
-        (recent_squeeze or price <= c["don_low"] * 1.002),     # Squeeze/Donchian Release
+        price > cloud_top,                                       # 1. Ichimoku Cloud Breakout
+        c["tenkan"] > c["kijun"],                                # 2. TK Bullish Cross
+        c["hma21"] > p["hma21"] and price > c["hma21"],          # 3. HMA21 Rising
+        c["sqz_mom"] > 0 and c["sqz_mom"] > p["sqz_mom"],        # 4. TTM Squeeze Momentum Up
+        c["cmf"] > 0.05,                                         # 5. Smart Money Inflow (CMF)
+        c["mfi"] > 52 and c["mfi"] < 80,                         # 6. MFI Buying Strength
+        c["aroon_up"] > c["aroon_dn"] and c["aroon_up"] >= 60,   # 7. Aroon Trend Up
+        c["trix"] > p["trix"],                                   # 8. TRIX Accelerating Up
+        price > c["psar"],                                       # 9. Parabolic SAR Bullish
+        (recent_squeeze or price >= c["don_high"] * 0.998),      # 10. Squeeze / Donchian Release
+        price > c["vwap"] and (50 < c["rsi"] < 74),              # 11. Above VWAP + Strong RSI
+        smc_ok,                                                  # 12. SMC (BOS / FVG / Bullish OB)
     ]
 
     buy_pct = (sum(buy_checks) / len(buy_checks)) * 100
-    sell_pct = (sum(sell_checks) / len(sell_checks)) * 100
-
-    btc_txt = "BULLISH 🟢" if btc_trend == 1 else ("BEARISH 🔴" if btc_trend == -1 else "NEUTRAL ⚪")
-
-    if mtf_side == "BUY" and buy_pct >= MIN_CONFIDENCE_PCT:
-        side, conf_pct, emoji = "BUY", buy_pct, "🟢"
-        risk = atr * 2.0
-        sl = price - risk
-        t1, t2, t3 = price + risk * 1.5, price + risk * 2.5, price + risk * 3.5
-        setup_txt = "Ichimoku Cloud + HMA21 + TTM Squeeze + CMF/MFI + Aroon + TRIX + PSAR"
-    elif mtf_side == "SELL" and sell_pct >= MIN_CONFIDENCE_PCT:
-        side, conf_pct, emoji = "SELL", sell_pct, "🔴"
-        risk = atr * 2.0
-        sl = price + risk
-        t1, t2, t3 = price - risk * 1.5, price - risk * 2.5, price - risk * 3.5
-        setup_txt = "Ichimoku Cloud + HMA21 + TTM Squeeze + CMF/MFI + Aroon + TRIX + PSAR"
-    else:
+    if buy_pct < MIN_CONFIDENCE_PCT:
         return
 
+    btc_txt = "BULLISH 🟢" if btc_trend == 1 else ("BEARISH 🔴" if btc_trend == -1 else "NEUTRAL ⚪")
+    risk = atr * 2.0
+    sl = price - risk
+    t1, t2, t3 = price + risk * 1.5, price + risk * 2.5, price + risk * 3.5
     sqz_lbl = "FIRE 🔥" if recent_squeeze else "BREAKOUT ⚡"
     pair_lbl = f"{symbol} (GOLD)" if symbol in ("PAXG/USDT", "XAUT/USDT") else symbol
 
     msg = (
-        f"{emoji} <b>[BOT 1: ICHIMOKU + SQUEEZE PRO] ({conf_pct:.0f}%)</b>\n"
-        f"<b>Signal:</b> {side} | <b>Pair:</b> {pair_lbl} | <b>MTF:</b> 4/4 (4h/1h/30m/15m)\n"
+        f"🟢 <b>[BOT 1: A-to-Z BUY PRO] ({buy_pct:.0f}%)</b>\n"
+        f"<b>Signal:</b> BUY | <b>Pair:</b> {pair_lbl} | <b>MTF:</b> 4/4 (4h/1h/30m/15m)\n"
         f"<b>BTC 1h Filter:</b> {btc_txt} | <b>Squeeze:</b> {sqz_lbl}\n"
-        f"<b>CMF:</b> {c['cmf']:.2f} | <b>MFI:</b> {c['mfi']:.1f} | <b>Aroon:</b> {c['aroon_up']:.0f}/{c['aroon_dn']:.0f}\n"
+        f"<b>SMC:</b> {smc_tags} | <b>RSI:</b> {c['rsi']:.1f} | <b>CMF:</b> {c['cmf']:.2f}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"📍 <b>Entry:</b> {price:.6g}\n"
         f"🛑 <b>Stop Loss (2.0x ATR):</b> {sl:.6g}\n"
@@ -359,7 +358,7 @@ def scan_symbol(symbol, state, btc_trend):
         f"🎯 <b>T2 (2.5R):</b> {t2:.6g}\n"
         f"🎯 <b>T3 (3.5R):</b> {t3:.6g}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
-        f"✅ <b>Strategy:</b> {setup_txt}\n"
+        f"✅ <b>Strategy:</b> Ichimoku + HMA21 + TTM Squeeze + VWAP + RSI + SMC ({smc_tags}) + CMF/MFI + Aroon + TRIX + PSAR\n"
         f"⚠️ <i>Risk 1-2% capital | 2x-3x isolated leverage max.</i>"
     )
     send_telegram(msg)
@@ -368,15 +367,18 @@ def scan_symbol(symbol, state, btc_trend):
 
 
 def main():
-    print(f"[{datetime.now(timezone.utc)}] Scanning Top {MAX_COINS_TO_SCAN} Coins (Bot 1 - Ichimoku + TTM Squeeze + Money Flow)...")
+    print(f"[{datetime.now(timezone.utc)}] Scanning A-to-Z CoinDCX Liquid Coins (Bot 1 - BUY ONLY)...")
     btc_trend = get_btc_1h_trend()
     print(f"BTC 1h Trend: {btc_trend} (1=BULL, -1=BEAR, 0=NEUTRAL)")
-    symbols = get_coindcx_coinswitch_symbols()
+    if btc_trend != 1:
+        print("BTC 1h is not BULLISH — pausing altcoin BUY scan.")
+        return
+    symbols = get_all_coindcx_symbols()
     state = load_state()
     for sym in symbols:
         try:
             scan_symbol(sym, state, btc_trend)
-            time.sleep(0.5)  # KuCoin rate-limit protection
+            time.sleep(0.25)  # KuCoin rate-limit protection
         except Exception as e:
             print(f"Error scanning {sym}: {e}")
     save_state(state)
