@@ -322,12 +322,12 @@ def scan(market, btc_trend):
         else:
             return "none"
 
-        # BTC 1h Trend Filter (skip for BTC & Gold)
+        # Strict BTC 1h 2-Side Trend Filter (BULLISH -> BUY only, BEARISH -> SELL only; skip for BTC & Gold)
         base = name.split("/")[0].upper()
         if base not in ("BTC", "PAXG", "XAUT"):
-            if mtf_side == "BUY" and btc_trend == -1:
+            if mtf_side == "BUY" and btc_trend != 1:
                 return "none"
-            if mtf_side == "SELL" and btc_trend == 1:
+            if mtf_side == "SELL" and btc_trend != -1:
                 return "none"
 
         df = dfs["15m"]
