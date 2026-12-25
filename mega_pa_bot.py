@@ -230,11 +230,11 @@ def analyze(symbol, btc_trend):
     else:
         return None
 
-    # BTC 1h Trend Filter (skip for BTC & Gold)
+    # Strict BTC 1h 2-Side Trend Filter (BULLISH -> LONG only, BEARISH -> SHORT only; skip for BTC & Gold)
     if symbol not in ("BTC/USDT", "PAXG/USDT", "XAUT/USDT"):
-        if is_long and btc_trend == -1:
+        if is_long and btc_trend != 1:
             return None
-        if (not is_long) and btc_trend == 1:
+        if (not is_long) and btc_trend != -1:
             return None
 
     d15 = add_unique_indicators(dfs[TIMEFRAME_ENTRY])
