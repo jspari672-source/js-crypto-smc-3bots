@@ -9,8 +9,8 @@ import numpy as np
 import ccxt
 
 # ==========================================================
-# [BOT 4: MTF MASTER PRO - SNIPER FINAL (S/R CONFIRMED)]
-# Max 6 Signals/Day | 4/4 MTF + S/R Room + Exhaustion Filter
+# [BOT 4: MTF MASTER PRO - SNIPER FINAL]
+# Max 2 Ultra-Confirm Signals/Day | Strict 2-Side BTC 1H Filter | 95+ Only
 # ==========================================================
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 
@@ -20,27 +20,23 @@ EXCHANGE_NAME      = os.getenv("EXCHANGE_NAME", "kucoin").lower()  # kucoin / ok
 STATE_FILE         = "mtf_master_state.json"
 
 # --- SNIPER RISK & DAILY LIMIT ---
-MAX_DAILY_SIGNALS  = 6          # Din mein max 6 confirmed setups
-COOLDOWN_MINUTES   = 120        # Same coin par 2 ghante cooldown
-MIN_CONFIDENCE     = 95         # Strict filter (95%+)
+MAX_DAILY_SIGNALS  = 2          # Din mein sirf top 2 ultra-confirm setups
+COOLDOWN_MINUTES   = 180        # Same coin par 3 ghante cooldown (duplicate se bachaav)
+MIN_CONFIDENCE     = 95         # Strict filter (95+ ONLY)
 SL_ATR_MULT        = 2.0        # SL = 2.0x ATR (Risk = 1R)
 TP_R_MULTS         = (1.5, 2.5, 3.5)
 MIN_VOL_SPIKE      = 1.50       # Volume spike >= 1.5x average
-MIN_SR_ROOM_R      = 1.5        # Kam se kam TP1 (1.5R) jitni jagah S/R tak honi chahiye
-MAX_ADX_EXHAUST    = 45.0       # ADX > 45 = late move / exhaustion block
-MAX_BUY_RSI        = 68.0       # RSI > 68 par BUY block
-MIN_SELL_RSI       = 32.0       # RSI < 32 par SELL block
 
 # --- INR P&L ESTIMATE SETTINGS ---
 CAPITAL_INR        = 10000      # ₹ Margin per trade
 LEVERAGE           = 3          # 2x ya 3x isolated recommended
 
-# --- TOP COINS + GOLD ---
+# --- TOP COINS + GOLD (PAXG/USDT) ---
 TOP_COINS = [
     "BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT",
     "ADA/USDT", "AVAX/USDT", "LINK/USDT", "DOT/USDT", "NEAR/USDT",
     "LTC/USDT", "ATOM/USDT", "UNI/USDT", "INJ/USDT", "SUI/USDT",
-    "ARB/USDT", "OP/USDT", "ETC/USDT", "RUNE/USDT", "PAXG/USDT", "XAUT/USDT"
+    "ARB/USDT", "OP/USDT", "ETC/USDT", "RUNE/USDT", "PAXG/USDT"  # PAXG/USDT = GOLD
 ]
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -145,9 +141,8 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     df["vol_ma"] = v.rolling(20).mean()
     df["vol_ratio"] = v / df["vol_ma"].replace(0, np.nan)
 
-    # S/R on closed lookback (previous 25 candles before signal candle)
-    df["res25"] = h.shift(2).rolling(25).max()
-    df["sup25"] = l.shift(2).rolling(25).min()
+    df["res20"] = h.shift(1).rolling(20).max()
+    df["sup20"] = l.shift(1).rolling(20).min()
 
     return df
 
@@ -229,7 +224,10 @@ def detect_candlesticks(df: pd.DataFrame):
         bear.append("Bearish Kicker [SELL]")
 
     if is_bear(c3) and b3 >= r3 * 0.5 and b2 <= r2 * 0.35 and is_bull(c1) and c1["close"] > (c3["open"] + c3["close"]) / 2:
-        bull.append("Morning Star Power [BUY]" if c1["close"] > c3["high"] else "Morning Star [BUY]")
+        if c1["close"] > c3["high"]:
+            bull.append("Morning Star Power [BUY]")
+        else:
+            bull.append("Morning Star [BUY]")
     if is_bull(c3) and b3 >= r3 * 0.5 and b2 <= r2 * 0.35 and is_bear(c1) and c1["close"] < (c3["open"] + c3["close"]) / 2:
         bear.append("Evening Star [SELL]")
 
@@ -247,7 +245,7 @@ def detect_candlesticks(df: pd.DataFrame):
 
 
 # ==========================================================
-# SMC ENGINE
+# SMC ENGINE (BOS, FVG, OB, LIQUIDITY SWEEP, CRT/TBS, FIB)
 # ==========================================================
 def analyze_smc(df: pd.DataFrame):
     tags_bull, tags_bear = [], []
@@ -321,6 +319,7 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
     bull_align = sum(1 for v in biases.values() if v == 1)
     bear_align = sum(1 for v in biases.values() if v == -1)
 
+    # SNIPER RULE: 4/4 Full MTF Alignment
     if bull_align == 4:
         is_long = True
         align_score = 4
@@ -330,49 +329,26 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
     else:
         return None
 
-    # Strict BTC 1H 2-Side Trend Filter (BULLISH -> BUY only, BEARISH -> SELL only; skip for BTC & GOLD)
-    if sym not in ("BTC/USDT", "PAXG/USDT", "XAUT/USDT"):
-        if is_long and btc_trend != 1:
+    # STRICT 2-SIDE BTC 1H FILTER (Buy only on Bullish, Sell only on Bearish)
+    if sym not in ("BTC/USDT", "PAXG/USDT"):
+        if btc_trend == 1 and not is_long:
             return None
-        if (not is_long) and btc_trend != -1:
+        if btc_trend == -1 and is_long:
+            return None
+        if btc_trend == 0:
             return None
 
     d5 = dfs["5m"]
     last = d5.iloc[-2]
-    entry = float(last["close"])
-    atr   = float(last["atr"])
-    if np.isnan(atr) or atr <= 0:
+
+    # Choppy Market & Volume Filter
+    if last["adx"] < 18 or last["vol_ratio"] < MIN_VOL_SPIKE:
         return None
 
-    risk  = atr * SL_ATR_MULT
-    sup   = float(last["sup25"])
-    res   = float(last["res25"])
-
-    # 1) CHOPPY & EXHAUSTION FILTER (No top/bottom chasing)
-    adx_val = float(last["adx"])
-    rsi_val = float(last["rsi"])
-    if adx_val < 18 or adx_val > MAX_ADX_EXHAUST:
-        return None
-    if last["vol_ratio"] < MIN_VOL_SPIKE:
-        return None
-    if is_long and rsi_val > MAX_BUY_RSI:
-        return None
-    if (not is_long) and rsi_val < MIN_SELL_RSI:
-        return None
-
-    # 2) SUPPORT / RESISTANCE ROOM FILTER (TP1 se pehle deewar na ho)
-    if is_long:
-        if entry < res and (res - entry) < (risk * MIN_SR_ROOM_R):
-            return None
-        sr_setup = "Breakout Above Res" if entry >= res else "Support Bounce (Room OK)"
-    else:
-        if entry > sup and (entry - sup) < (risk * MIN_SR_ROOM_R):
-            return None
-        sr_setup = "Breakdown Below Sup" if entry <= sup else "Resistance Reject (Room OK)"
-
-    bull_cd, bear_cd, _ = detect_candlesticks(d5)
+    bull_cd, bear_cd, neut_cd = detect_candlesticks(d5)
     smc_bull, smc_bear = analyze_smc(d5)
 
+    # SNIPER RULE: Candlestick + SMC dono compulsory
     if is_long and not (bull_cd and smc_bull):
         return None
     if (not is_long) and not (bear_cd and smc_bear):
@@ -387,7 +363,7 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
     score = 50 + align_score * 7  # 78 base from 4/4 MTF
     if is_long:
         if last["ema9"] > last["ema15"] and last["close"] > last["vwap"]: score += 6
-        if 48 < rsi_val <= MAX_BUY_RSI: score += 4
+        if 48 < last["rsi"] < 72: score += 4
         if last["macd"] > last["macd_sig"]: score += 4
         if bull_cd: score += 6
         if smc_bull: score += 6
@@ -396,7 +372,7 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
         smc_str = ", ".join(smc_bull[:2])
     else:
         if last["ema9"] < last["ema15"] and last["close"] < last["vwap"]: score += 6
-        if MIN_SELL_RSI <= rsi_val < 52: score += 4
+        if 28 < last["rsi"] < 52: score += 4
         if last["macd"] < last["macd_sig"]: score += 4
         if bear_cd: score += 6
         if smc_bear: score += 6
@@ -408,6 +384,11 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
     if confidence < MIN_CONFIDENCE:
         return None
 
+    entry = float(last["close"])
+    atr   = float(last["atr"])
+    risk  = atr * SL_ATR_MULT
+
+    # INR P&L calculation (approx, before exchange fees)
     pos_size_inr = CAPITAL_INR * LEVERAGE
     risk_pct = risk / entry
     sl_inr  = round(pos_size_inr * risk_pct)
@@ -433,12 +414,10 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
         "confidence": confidence,
         "patterns": patterns_str,
         "smc": smc_str,
-        "sr_setup": sr_setup,
         "buy_pct": buy_pct, "sell_pct": sell_pct,
         "vol_ratio": float(last["vol_ratio"]),
-        "adx": adx_val,
-        "rsi": rsi_val,
-        "sup": sup, "res": res,
+        "adx": float(last["adx"]),
+        "sup": float(last["sup20"]), "res": float(last["res20"]),
     }
 
 
@@ -466,6 +445,11 @@ def main():
     btc_lbl = "BULLISH 🟢" if btc_trend == 1 else ("BEARISH 🔴" if btc_trend == -1 else "NEUTRAL ⚪")
     logging.info("BTC 1H: %s | Sent Today: %d/%d", btc_lbl, state["sent_today"], MAX_DAILY_SIGNALS)
 
+    # STRICT 2-SIDE BTC 1H GATE: Neutral market mein sab alerts pause
+    if btc_trend == 0:
+        logging.info("BTC 1H NEUTRAL — skipping altcoin signals to avoid fakeouts.")
+        return
+
     candidates = []
     now_ts = time.time()
 
@@ -489,8 +473,7 @@ def main():
             f"<b>Pair:</b> {pair_lbl}\n"
             f"<b>Signal:</b> {s['side']}\n"
             f"<b>Confidence:</b> {s['confidence']}% | MTF: 4/4 (4h/1h/30m/15m)\n"
-            f"<b>BTC Filter:</b> {btc_lbl}\n"
-            f"<b>S/R Trigger:</b> {s['sr_setup']}\n"
+            f"<b>BTC 1H Filter:</b> {btc_lbl}\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"<b>Entry:</b> <code>{fmt(s['entry'])}</code>\n"
             f"<b>SL (2.0x ATR):</b> <code>{fmt(s['sl'])}</code> (~ -₹{s['sl_inr']})\n"
@@ -501,7 +484,7 @@ def main():
             f"<b>Candle Pattern:</b> {s['patterns']}\n"
             f"<b>SMC Setup:</b> {s['smc']}\n"
             f"<b>S/R Zone:</b> Sup <code>{fmt(s['sup'])}</code> | Res <code>{fmt(s['res'])}</code>\n"
-            f"<b>Volume:</b> {s['vol_ratio']:.2f}x Avg | ADX: {s['adx']:.1f} | RSI: {s['rsi']:.1f}\n"
+            f"<b>Volume:</b> {s['vol_ratio']:.2f}x Avg | ADX: {s['adx']:.1f}\n"
             f"<b>Pressure:</b> Buy {s['buy_pct']}% | Sell {s['sell_pct']}%\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"<i>Sniper #{state['sent_today']+1}/{MAX_DAILY_SIGNALS} • Capital ₹{CAPITAL_INR} @ {LEVERAGE}x Isolated (fees excl.)</i>"
