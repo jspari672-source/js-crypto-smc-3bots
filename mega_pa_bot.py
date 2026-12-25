@@ -20,8 +20,8 @@ import requests
 BASE_DIR = Path(__file__).resolve().parent
 STATE_FILE = BASE_DIR / "mega_pa_state.json"
 
-TOKEN = (os.getenv("TELEGRAM_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
-CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or "8614440597").strip()
+TOKEN = (os.getenv("TELEGRAM_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -83,6 +83,9 @@ def save_state(s):
 
 def telegram(msg):
     print(msg)
+    if not TOKEN or not CHAT_ID:
+        logging.warning("Telegram credentials missing!")
+        return
     try:
         requests.post(
             f"https://api.telegram.org/bot{TOKEN}/sendMessage",
@@ -349,7 +352,7 @@ def run_scan(state):
     with ThreadPoolExecutor(max_workers=4) as pool:
         cands = [r for r in pool.map(lambda s: analyze(s, btc_trend), todo) if r]
 
-    logging.info("Found %d confirmed 95%+ setups.", len(cands))
+    logging.info(f"Found {len(cands)} confirmed 95%+ setups.")
     for sig in cands[:2]:
         if state["daily_signals"] >= MAX_DAILY_SIGNALS:
             break
