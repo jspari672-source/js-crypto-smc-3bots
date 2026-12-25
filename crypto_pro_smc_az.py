@@ -277,11 +277,11 @@ def scan_symbol(symbol, state, btc_trend):
     else:
         return
 
-    # BTC 1h Trend Filter (skip for BTC & Gold)
+    # Strict BTC 1h 2-Side Trend Filter (BULLISH -> BUY only, BEARISH -> SELL only; skip for BTC & Gold)
     if symbol not in ("BTC/USDT", "PAXG/USDT", "XAUT/USDT"):
-        if mtf_side == "BUY" and btc_trend == -1:
+        if mtf_side == "BUY" and btc_trend != 1:
             return
-        if mtf_side == "SELL" and btc_trend == 1:
+        if mtf_side == "SELL" and btc_trend != -1:
             return
 
     df = dfs[TIMEFRAME]
