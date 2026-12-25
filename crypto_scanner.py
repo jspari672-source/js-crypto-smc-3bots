@@ -378,7 +378,7 @@ def main():
 
     btc_trend = get_btc_1h_trend()
     btc_txt = "BULLISH 🟢" if btc_trend == 1 else ("BEARISH 🔴" if btc_trend == -1 else "NEUTRAL ⚪")
-    logging.info("BTC 1h Trend: %s | Mode: A-to-Z SELL ONLY (Top Indicators + SMC, 95%+)", btc_txt)
+    logging.info(f"BTC 1h Trend: {btc_txt} | Mode: A-to-Z SELL ONLY (Top Indicators + SMC, 95%+)")
 
     if btc_trend != -1:
         logging.info("BTC 1h is not BEARISH — pausing altcoin SELL scan.")
