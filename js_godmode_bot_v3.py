@@ -40,7 +40,7 @@ SYMBOLS = [
     "COMP/USDT", "SNX/USDT", "ZEC/USDT", "ENJ/USDT", "CHZ/USDT"
 ]
 
-MIN_SCORE = 85           # Ultra-strict filter (only top setups)
+MIN_SCORE = 95           # Ultra-strict filter (only top setups)
 LEVERAGE = "2x - 3x Isolated"
 COOLDOWN_MINUTES = 180   # 3 hours cooldown per coin/direction
 ATR_SL_BUFFER = 0.25     # Anti-hunt SL buffer
