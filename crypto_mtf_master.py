@@ -330,11 +330,11 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
     else:
         return None
 
-    # BTC Trend Filter (skip for BTC and GOLD)
+    # Strict BTC 1H 2-Side Trend Filter (BULLISH -> BUY only, BEARISH -> SELL only; skip for BTC & GOLD)
     if sym not in ("BTC/USDT", "PAXG/USDT", "XAUT/USDT"):
-        if is_long and btc_trend == -1:
+        if is_long and btc_trend != 1:
             return None
-        if (not is_long) and btc_trend == 1:
+        if (not is_long) and btc_trend != -1:
             return None
 
     d5 = dfs["5m"]
@@ -362,12 +362,10 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
 
     # 2) SUPPORT / RESISTANCE ROOM FILTER (TP1 se pehle deewar na ho)
     if is_long:
-        # Agar price resistance ke bilkul neeche hai aur room < 1.5R hai to SKIP
         if entry < res and (res - entry) < (risk * MIN_SR_ROOM_R):
             return None
         sr_setup = "Breakout Above Res" if entry >= res else "Support Bounce (Room OK)"
     else:
-        # Agar price support ke bilkul upar hai aur room < 1.5R hai to SKIP
         if entry > sup and (entry - sup) < (risk * MIN_SR_ROOM_R):
             return None
         sr_setup = "Breakdown Below Sup" if entry <= sup else "Resistance Reject (Room OK)"
