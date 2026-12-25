@@ -10,7 +10,7 @@ import requests
 
 # ============================================================
 # [BOT 5: PURE SMC + ICT + VOLUME PROFILE POC + S/R SNIPER]
-# ZERO Lagging Indicators (100% Different from Bots 1, 2, 3, 4)
+# ZERO Lagging Indicators (Different from Bots 1, 2, 3, 4)
 # Top 30 Coins | 4/4 MTF Structure (4h/1h/30m/15m) | BTC 1H
 # 95%+ Strict Confirmation | SL 2.0x ATR | T1 1.5R | T2 2.5R | T3 3.5R
 # ============================================================
@@ -273,7 +273,7 @@ def check_confirmed_signal(sym, dfs, btc_trend, state):
     else:
         return
 
-    # HARD BTC 1H STRUCTURE FILTER (skip for BTC & Gold)
+    # HARD BTC 1H STRUCTURE FILTER (BULLISH -> BUY only, BEARISH -> SELL only; skip for BTC & Gold)
     if sym not in ("BTC/USDT", "PAXG/USDT", "XAUT/USDT"):
         if side == "BUY" and btc_trend != "BULLISH":
             return
