@@ -9,8 +9,8 @@ import numpy as np
 import ccxt
 
 # ==========================================================
-# [BOT 4: MTF MASTER PRO - SNIPER FINAL]
-# Max 2 Ultra-Confirm Signals/Day | Strict 2-Side BTC 1H Filter | 95+ Only
+# [BOT 4: MTF MASTER PRO - SNIPER FINAL (BUY-ONLY)]
+# Max 2 Ultra-Confirm Signals/Day | Strict BTC 1H BUY-ONLY Filter | 95+ Only
 # ==========================================================
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 
@@ -307,6 +307,10 @@ def get_tf_bias(df: pd.DataFrame) -> int:
 
 
 def analyze_symbol(ex, sym: str, btc_trend: int):
+    # STRICT BTC 1H BUY-ONLY FILTER
+    if btc_trend != 1:
+        return None
+
     tfs = ["4h", "1h", "30m", "15m", "5m"]
     dfs = {}
     for tf in tfs:
@@ -317,26 +321,13 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
 
     biases = {tf: get_tf_bias(dfs[tf]) for tf in ["4h", "1h", "30m", "15m"]}
     bull_align = sum(1 for v in biases.values() if v == 1)
-    bear_align = sum(1 for v in biases.values() if v == -1)
 
-    # SNIPER RULE: 4/4 Full MTF Alignment
+    # SNIPER RULE: 4/4 Full Bullish MTF Alignment ONLY (SELL disabled)
     if bull_align == 4:
         is_long = True
         align_score = 4
-    elif bear_align == 4:
-        is_long = False
-        align_score = 4
     else:
         return None
-
-    # STRICT 2-SIDE BTC 1H FILTER (Buy only on Bullish, Sell only on Bearish)
-    if sym not in ("BTC/USDT", "PAXG/USDT"):
-        if btc_trend == 1 and not is_long:
-            return None
-        if btc_trend == -1 and is_long:
-            return None
-        if btc_trend == 0:
-            return None
 
     d5 = dfs["5m"]
     last = d5.iloc[-2]
@@ -348,10 +339,8 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
     bull_cd, bear_cd, neut_cd = detect_candlesticks(d5)
     smc_bull, smc_bear = analyze_smc(d5)
 
-    # SNIPER RULE: Candlestick + SMC dono compulsory
-    if is_long and not (bull_cd and smc_bull):
-        return None
-    if (not is_long) and not (bear_cd and smc_bear):
+    # SNIPER RULE: Bullish Candlestick + Bullish SMC dono compulsory
+    if not (bull_cd and smc_bull):
         return None
 
     rec = d5.iloc[-11:-1]
@@ -361,24 +350,14 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
     sell_pct = round(100 - buy_pct, 1)
 
     score = 50 + align_score * 7  # 78 base from 4/4 MTF
-    if is_long:
-        if last["ema9"] > last["ema15"] and last["close"] > last["vwap"]: score += 6
-        if 48 < last["rsi"] < 72: score += 4
-        if last["macd"] > last["macd_sig"]: score += 4
-        if bull_cd: score += 6
-        if smc_bull: score += 6
-        if buy_pct >= 55: score += 4
-        patterns_str = ", ".join(bull_cd[:2])
-        smc_str = ", ".join(smc_bull[:2])
-    else:
-        if last["ema9"] < last["ema15"] and last["close"] < last["vwap"]: score += 6
-        if 28 < last["rsi"] < 52: score += 4
-        if last["macd"] < last["macd_sig"]: score += 4
-        if bear_cd: score += 6
-        if smc_bear: score += 6
-        if sell_pct >= 55: score += 4
-        patterns_str = ", ".join(bear_cd[:2])
-        smc_str = ", ".join(smc_bear[:2])
+    if last["ema9"] > last["ema15"] and last["close"] > last["vwap"]: score += 6
+    if 48 < last["rsi"] < 72: score += 4
+    if last["macd"] > last["macd_sig"]: score += 4
+    if bull_cd: score += 6
+    if smc_bull: score += 6
+    if buy_pct >= 55: score += 4
+    patterns_str = ", ".join(bull_cd[:2])
+    smc_str = ", ".join(smc_bull[:2])
 
     confidence = min(int(score), 98)
     if confidence < MIN_CONFIDENCE:
@@ -396,14 +375,9 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
     tp2_inr = round(sl_inr * TP_R_MULTS[1])
     tp3_inr = round(sl_inr * TP_R_MULTS[2])
 
-    if is_long:
-        sl = entry - risk
-        tp1, tp2, tp3 = entry + risk * TP_R_MULTS[0], entry + risk * TP_R_MULTS[1], entry + risk * TP_R_MULTS[2]
-        side = "BUY / LONG 🟢"
-    else:
-        sl = entry + risk
-        tp1, tp2, tp3 = entry - risk * TP_R_MULTS[0], entry - risk * TP_R_MULTS[1], entry - risk * TP_R_MULTS[2]
-        side = "SELL / SHORT 🔴"
+    sl = entry - risk
+    tp1, tp2, tp3 = entry + risk * TP_R_MULTS[0], entry + risk * TP_R_MULTS[1], entry + risk * TP_R_MULTS[2]
+    side = "BUY / LONG 🟢"
 
     return {
         "symbol": sym,
@@ -445,9 +419,9 @@ def main():
     btc_lbl = "BULLISH 🟢" if btc_trend == 1 else ("BEARISH 🔴" if btc_trend == -1 else "NEUTRAL ⚪")
     logging.info("BTC 1H: %s | Sent Today: %d/%d", btc_lbl, state["sent_today"], MAX_DAILY_SIGNALS)
 
-    # STRICT 2-SIDE BTC 1H GATE: Neutral market mein sab alerts pause
-    if btc_trend == 0:
-        logging.info("BTC 1H NEUTRAL — skipping altcoin signals to avoid fakeouts.")
+    # STRICT BTC 1H BUY-ONLY GATE: Jab tak BTC 1H BULLISH nahi hai, alerts pause rahenge
+    if btc_trend != 1:
+        logging.info("BTC 1H is NOT BULLISH (%s) — BUY-ONLY mode paused.", btc_lbl)
         return
 
     candidates = []
@@ -468,7 +442,7 @@ def main():
 
         pair_lbl = "PAXG/USDT (GOLD)" if s["symbol"] == "PAXG/USDT" else s["symbol"]
         msg = (
-            f"<b>[BOT 4: MTF MASTER PRO — SNIPER]</b>\n"
+            f"<b>[BOT 4: MTF MASTER PRO — SNIPER BUY]</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"<b>Pair:</b> {pair_lbl}\n"
             f"<b>Signal:</b> {s['side']}\n"
@@ -492,7 +466,7 @@ def main():
         if send_telegram(msg):
             state["sent_today"] += 1
             state["cooldowns"][s["symbol"]] = now_ts
-            logging.info("Sent Sniper signal: %s %s (%d%%)", pair_lbl, s["side"], s["confidence"])
+            logging.info("Sent Sniper BUY signal: %s (%d%%)", pair_lbl, s["confidence"])
 
     save_state(state)
 
