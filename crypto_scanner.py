@@ -5,9 +5,8 @@ from urllib.parse import urlencode, unquote_plus
 import numpy as np, pandas as pd, requests
 
 # ============================================================
-# [BOT 2: A-to-Z QUANT STAT + SMC + VWAP PRO — SELL ONLY]
-# Top Indicators + Full Strategy (12-Point Bearish Checklist)
-# ALL Active CoinDCX / CoinSwitch Coins | 4/4 MTF | BTC 1h BEARISH | 95%+
+# [BOT 2: A-to-Z QUANT STAT + SMC + VWAP + MACD PRO — SELL ONLY]
+# 14-Point Strict Bearish Checklist | 4/4 MTF | BTC 1h BEARISH | 95%+
 # ============================================================
 
 TOKEN = (os.getenv("TELEGRAM_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
@@ -20,9 +19,9 @@ TF_MIN = 15                  # Entry candle: 15m
 MTF_TIMEFRAMES = [("4h", 240), ("1h", 60), ("30m", 30), ("15m", 15)]
 MAX_COINS = None             # None = A to Z sabhi active coins scan honge
 MAX_SIGNALS = 1              # Ek run mein #1 sabse strong signal
-MAX_DAILY_SIGNALS = 6        # Din mein max 6 confirmed signals
+MAX_DAILY_SIGNALS = 2        # Din mein sirf TOP 2 ultra-confirm signals
 COOLDOWN_MINUTES = 180       # 3 ghante tak ek coin repeat nahi hoga
-MIN_CONFIDENCE_PCT = 95.0    # 95%+ strict confirmation
+MIN_CONFIDENCE_PCT = 95.0    # 95%+ strict confirmation (14/14 pass)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
@@ -275,20 +274,34 @@ def analyze_top_strategy_sell(df):
     # 12. SMC Bearish Structure (BOS / FVG / OB)
     smc_ok, smc_tags = has_bearish_smc(df)
 
-    # 12-Point Top Indicators + Full Strategy SELL Checklist (NO BUY)
+    # 13. MACD (12, 26, 9) Bearish Momentum
+    ema12 = c.ewm(span=12, adjust=False).mean()
+    ema26 = c.ewm(span=26, adjust=False).mean()
+    macd = ema12 - ema26
+    macd_sig = macd.ewm(span=9, adjust=False).mean()
+    macd_now, macd_prev = float(macd.iloc[-1]), float(macd.iloc[-2])
+    macd_sig_now = float(macd_sig.iloc[-1])
+
+    # 14. EMA 9 / EMA 21 Bearish Alignment
+    ema9_now = float(c.ewm(span=9, adjust=False).mean().iloc[-1])
+    ema21_now = float(c.ewm(span=21, adjust=False).mean().iloc[-1])
+
+    # 14-Point Strict Bearish Checklist (NO BUY)
     sell_checks = [
-        lr_slope < 0,                                  # 1. Linear Regression Downtrend
-        x < vwma_val and vwma_val < vwma_prev,         # 2. Falling VWMA Resistance
-        -2.2 <= zscore <= 0.0,                         # 3. Healthy Statistical Down-Move
-        cci_now < -50 and cci_now < cci_prev,          # 4. CCI Bearish Momentum
-        ao_now < 0 and ao_now < ao_prev,               # 5. Awesome Osc Accelerating Down
-        -95 < willr_now < -50,                         # 6. Williams %R Bear Zone
-        roc < -0.2,                                    # 7. Negative Rate of Change
-        vol_ratio >= 1.15,                             # 8. Above Average Volume
-        x < vwap_now and (28 < rsi_now < 50),          # 9. Below VWAP + Bearish RSI
-        adx_now >= 18,                                 # 10. Strong Trend Strength (ADX)
-        smc_ok,                                        # 11. SMC Bearish (BOS / FVG / OB)
-        (x < float(o.iloc[-1])) and ((x - support) > 1.5 * atr),  # 12. Bearish Close + Room
+        lr_slope < 0,                                            # 1. Linear Regression Downtrend
+        x < vwma_val and vwma_val < vwma_prev,                   # 2. Falling VWMA Resistance
+        -2.2 <= zscore <= 0.0,                                   # 3. Healthy Statistical Down-Move
+        cci_now < -50 and cci_now < cci_prev,                    # 4. CCI Bearish Momentum
+        ao_now < 0 and ao_now < ao_prev,                         # 5. Awesome Osc Accelerating Down
+        -95 < willr_now < -50,                                   # 6. Williams %R Bear Zone
+        roc < -0.2,                                              # 7. Negative Rate of Change
+        vol_ratio >= 1.35,                                       # 8. Strong Selling Volume Spike
+        x < vwap_now and (28 < rsi_now < 50),                    # 9. Below VWAP + Bearish RSI
+        adx_now >= 20,                                           # 10. Strong Trend Strength (ADX >= 20)
+        smc_ok,                                                  # 11. SMC Bearish (BOS / FVG / OB)
+        (x < float(o.iloc[-1])) and ((x - support) > 1.5 * atr), # 12. Bearish Close + Room to Fall
+        macd_now < macd_sig_now and macd_now < macd_prev,        # 13. MACD Bearish Confirmation
+        ema9_now < ema21_now and x < ema9_now,                   # 14. EMA 9/21 Downtrend Alignment
     ]
 
     sell_pct = (sum(sell_checks) / len(sell_checks)) * 100
@@ -304,9 +317,9 @@ def analyze_top_strategy_sell(df):
         "support": support,
         "resist": resist,
         "match": sum(sell_checks),
-        "count": 12,
+        "count": len(sell_checks),
         "match_pct": round(sell_pct, 1),
-        "setup": f"SMC:{smc_tags} | VWAP+RSI:{rsi_now:.0f} | ADX:{adx_now:.0f} | Z:{zscore:.2f} | CCI:{cci_now:.0f} | Vol:{vol_ratio:.2f}x"
+        "setup": f"SMC:{smc_tags} | VWAP+RSI:{rsi_now:.0f} | ADX:{adx_now:.0f} | MACD↓ | EMA9<21 | Z:{zscore:.2f} | Vol:{vol_ratio:.2f}x"
     }
 
 
@@ -326,9 +339,8 @@ def send(text):
 def scan(market, btc_trend):
     exch, name, pair = market
     try:
-        # STRICT SELL ONLY: Sirf jab BTC 1h BEARISH (-1) ho (BTC & Gold ko chhodkar)
-        base = name.split("/")[0].upper()
-        if base not in ("BTC", "PAXG", "XAUT") and btc_trend != -1:
+        # STRICT SELL ONLY: Sirf jab BTC 1h BEARISH (-1) ho
+        if btc_trend != -1:
             return "none"
 
         dfs = {}
@@ -378,10 +390,10 @@ def main():
 
     btc_trend = get_btc_1h_trend()
     btc_txt = "BULLISH 🟢" if btc_trend == 1 else ("BEARISH 🔴" if btc_trend == -1 else "NEUTRAL ⚪")
-    logging.info(f"BTC 1h Trend: {btc_txt} | Mode: A-to-Z SELL ONLY (Top Indicators + SMC, 95%+)")
+    logging.info(f"BTC 1h Trend: {btc_txt} | Mode: A-to-Z SELL ONLY (14-Point Strict, 95%+)")
 
     if btc_trend != -1:
-        logging.info("BTC 1h is not BEARISH — pausing altcoin SELL scan.")
+        logging.info("BTC 1h is not BEARISH — pausing SELL scan.")
         return
 
     now = time.time()
