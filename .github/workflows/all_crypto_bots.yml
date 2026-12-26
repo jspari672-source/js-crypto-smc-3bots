@@ -2,12 +2,12 @@ name: Run All 6 Crypto Bots 24x7
 
 on:
   schedule:
-    - cron: '0,15,30,45 * * * *'   # Bot 1: crypto_pro_smc_az.py
-    - cron: '3,18,33,48 * * * *'   # Bot 2: crypto_scanner.py
-    - cron: '6,21,36,51 * * * *'   # Bot 3: mega_pa_bot.py
-    - cron: '9,24,39,54 * * * *'   # Bot 4: crypto_mtf_master.py
-    - cron: '12,27,42,57 * * * *'  # Bot 5: crypto_reversal_master.py
-    - cron: '14,29,44,59 * * * *'  # Bot 6: js_godmode_bot_v3.py
+    - cron: '*/5 * * * *'    # Bot 1: har 5 min (crypto_pro_smc_az.py)
+    - cron: '*/7 * * * *'    # Bot 2: har 7 min (crypto_scanner.py)
+    - cron: '*/10 * * * *'   # Bot 3: har 10 min (mega_pa_bot.py)
+    - cron: '*/12 * * * *'   # Bot 4: har 12 min (crypto_mtf_master.py)
+    - cron: '*/14 * * * *'   # Bot 5: har 14 min (crypto_reversal_master.py)
+    - cron: '*/17 * * * *'   # Bot 6: har 17 min (js_godmode_bot_v3.py)
   workflow_dispatch:
 
 permissions:
@@ -31,7 +31,7 @@ jobs:
         run: pip install requests pandas numpy ccxt
 
       - name: Run Bot 1 (crypto_pro_smc_az.py)
-        if: github.event.schedule == '0,15,30,45 * * * *' || github.event_name == 'workflow_dispatch'
+        if: github.event.schedule == '*/5 * * * *' || github.event_name == 'workflow_dispatch'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -41,7 +41,7 @@ jobs:
           timeout 120 python crypto_pro_smc_az.py || echo "crypto_pro_smc_az.py error"
 
       - name: Run Bot 2 (crypto_scanner.py)
-        if: github.event.schedule == '3,18,33,48 * * * *' || github.event_name == 'workflow_dispatch'
+        if: github.event.schedule == '*/7 * * * *' || github.event_name == 'workflow_dispatch'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -51,7 +51,7 @@ jobs:
           timeout 120 python crypto_scanner.py || echo "crypto_scanner.py done"
 
       - name: Run Bot 3 (mega_pa_bot.py)
-        if: github.event.schedule == '6,21,36,51 * * * *' || github.event_name == 'workflow_dispatch'
+        if: github.event.schedule == '*/10 * * * *' || github.event_name == 'workflow_dispatch'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -61,7 +61,7 @@ jobs:
           timeout 120 python mega_pa_bot.py || echo "mega_pa_bot.py done"
 
       - name: Run Bot 4 (crypto_mtf_master.py)
-        if: github.event.schedule == '9,24,39,54 * * * *' || github.event_name == 'workflow_dispatch'
+        if: github.event.schedule == '*/12 * * * *' || github.event_name == 'workflow_dispatch'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -71,7 +71,7 @@ jobs:
           timeout 120 python crypto_mtf_master.py || echo "crypto_mtf_master.py error"
 
       - name: Run Bot 5 (crypto_reversal_master.py)
-        if: github.event.schedule == '12,27,42,57 * * * *' || github.event_name == 'workflow_dispatch'
+        if: github.event.schedule == '*/14 * * * *' || github.event_name == 'workflow_dispatch'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -81,7 +81,7 @@ jobs:
           timeout 120 python crypto_reversal_master.py || echo "crypto_reversal_master.py error"
 
       - name: Run Bot 6 (js_godmode_bot_v3.py)
-        if: github.event.schedule == '14,29,44,59 * * * *' || github.event_name == 'workflow_dispatch'
+        if: github.event.schedule == '*/17 * * * *' || github.event_name == 'workflow_dispatch'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
