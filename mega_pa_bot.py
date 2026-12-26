@@ -12,8 +12,8 @@ import pandas as pd
 import requests
 
 # ============================================================
-# [BOT 3: CHANDELIER + VORTEX + KELTNER + FORCE INDEX PRO]
-# Completely Unique Strategy (Different from Bots 1, 2, 4, 5)
+# [BOT 3: CHANDELIER + VORTEX + KELTNER + SMC + RETEST PRO]
+# Unique Core Indicators + Patterns + S/R Retest + Fib 0.5-0.618
 # Top 40 Pairs | 4/4 MTF (4h/1h/30m/15m) | BTC 1h Filter | 95%+
 # ============================================================
 
@@ -29,14 +29,14 @@ TIMEFRAME_ENTRY = "15m"
 MTF_TIMEFRAMES = ["4h", "1h", "30m", "15m"]
 BTC_FILTER_TF = "1h"
 
-MAX_DAILY_SIGNALS = 6
+MAX_DAILY_SIGNALS = 4        # Quality over quantity
 MAX_OPEN_TRADES = 2
 COOLDOWN_MINUTES = 180
 CONFIRM_PCT = 95.0           # 95%+ strict confirmation
 RISK_REWARD = (1.5, 2.5, 3.5)
 SL_BUFFER_ATR = 2.0
+MIN_VOL_RATIO = 1.25         # Institutional volume confirmation
 
-# Top 40 liquid pairs
 PAIRS = [
     "BTC/USDT","ETH/USDT","SOL/USDT","BNB/USDT","XRP/USDT","ADA/USDT","AVAX/USDT","DOGE/USDT",
     "DOT/USDT","LINK/USDT","MATIC/USDT","TON/USDT","SHIB/USDT","LTC/USDT","BCH/USDT","UNI/USDT",
@@ -175,7 +175,7 @@ def add_unique_indicators(df):
     df["ha_c"] = ha_c
     df["ha_o"] = ha_o
 
-    # 8. Structural Range / Pivot Levels (20-candle)
+    # 8. Structural S/R Levels & Volume Ratio (20-candle)
     df["rng_high"] = h.rolling(20).max().shift(1)
     df["rng_low"] = l.rolling(20).min().shift(1)
     df["vol_ma"] = v.rolling(20).mean()
@@ -184,7 +184,111 @@ def add_unique_indicators(df):
     return df
 
 
-# ================= MTF BIAS & BTC 1H FILTER (VORTEX + KAMA + HA) =================
+# ================= CANDLESTICK PATTERNS (SINGLE / TWO / THREE) =================
+def detect_candle_patterns(df, is_long):
+    tags = []
+    if len(df) < 4:
+        return tags
+    c1, c2, c3 = df.iloc[-1], df.iloc[-2], df.iloc[-3]
+
+    def body(x): return abs(x["close"] - x["open"])
+    def rng(x):  return max(x["high"] - x["low"], 1e-12)
+    def uwick(x): return x["high"] - max(x["open"], x["close"])
+    def lwick(x): return min(x["open"], x["close"]) - x["low"]
+    def is_bull(x): return x["close"] > x["open"]
+    def is_bear(x): return x["close"] < x["open"]
+
+    b1, r1, uw1, lw1 = body(c1), rng(c1), uwick(c1), lwick(c1)
+    b2, r2 = body(c2), rng(c2)
+    b3, r3 = body(c3), rng(c3)
+    tol = c1["close"] * 0.0015
+
+    if is_long:
+        if lw1 >= 2.0 * max(b1, r1 * 0.05) and uw1 <= r1 * 0.25:
+            tags.append("Hammer")
+        if b1 >= r1 * 0.78 and is_bull(c1):
+            tags.append("Bullish Marubozu")
+        if is_bear(c2) and is_bull(c1) and c1["open"] <= c2["close"] and c1["close"] >= c2["open"]:
+            tags.append("Bullish Engulfing")
+        if is_bear(c2) and is_bull(c1) and c1["open"] >= c2["close"] and c1["close"] <= c2["open"]:
+            tags.append("Bullish Harami")
+        if abs(c1["low"] - c2["low"]) <= tol and is_bear(c2) and is_bull(c1):
+            tags.append("Tweezer Bottom")
+        if is_bear(c3) and b3 >= r3 * 0.45 and b2 <= r2 * 0.35 and is_bull(c1) and c1["close"] > (c3["open"] + c3["close"]) / 2:
+            tags.append("Morning Star")
+        if is_bull(c3) and is_bull(c2) and is_bull(c1) and c1["close"] > c2["close"] > c3["close"] and b1 >= r1 * 0.5:
+            tags.append("3 White Soldiers")
+    else:
+        if uw1 >= 2.0 * max(b1, r1 * 0.05) and lw1 <= r1 * 0.25:
+            tags.append("Shooting Star")
+        if b1 >= r1 * 0.78 and is_bear(c1):
+            tags.append("Bearish Marubozu")
+        if is_bull(c2) and is_bear(c1) and c1["open"] >= c2["close"] and c1["close"] <= c2["open"]:
+            tags.append("Bearish Engulfing")
+        if is_bull(c2) and is_bear(c1) and c1["open"] <= c2["close"] and c1["close"] >= c2["open"]:
+            tags.append("Bearish Harami")
+        if abs(c1["high"] - c2["high"]) <= tol and is_bull(c2) and is_bear(c1):
+            tags.append("Tweezer Top")
+        if is_bull(c3) and b3 >= r3 * 0.45 and b2 <= r2 * 0.35 and is_bear(c1) and c1["close"] < (c3["open"] + c3["close"]) / 2:
+            tags.append("Evening Star")
+        if is_bear(c3) and is_bear(c2) and is_bear(c1) and c1["close"] < c2["close"] < c3["close"] and b1 >= r1 * 0.5:
+            tags.append("3 Black Crows")
+
+    return tags
+
+
+# ================= SMC / LIQUIDITY SWEEP / FIB 0.5-0.618 / S/R RETEST =================
+def analyze_smc_structure(df, is_long):
+    tags = []
+    if len(df) < 35:
+        return tags
+    c1, c2, c3 = df.iloc[-1], df.iloc[-2], df.iloc[-3]
+    sw_high = float(df["high"].iloc[-24:-2].max())
+    sw_low = float(df["low"].iloc[-24:-2].min())
+    rng_hl = max(sw_high - sw_low, 1e-12)
+    avg_rng = (df["high"] - df["low"]).iloc[-15:-1].mean()
+
+    if is_long:
+        if c1["close"] > sw_high:
+            tags.append("BOS/MSS")
+        if c1["low"] < sw_low and c1["close"] > sw_low:
+            tags.append("SSL Sweep")
+        if c3["high"] < c1["low"]:
+            tags.append("Bull FVG")
+        if c2["close"] < c2["open"] and c1["close"] > c1["open"] and (c1["close"] - c1["open"]) > 1.1 * avg_rng:
+            tags.append("Bull OB")
+        fib_50 = sw_high - 0.50 * rng_hl
+        fib_618 = sw_high - 0.618 * rng_hl
+        if fib_618 * 0.995 <= c1["low"] <= fib_50 * 1.005 and c1["close"] > c1["open"]:
+            tags.append("Fib 0.5-0.618")
+        if c1["low"] <= float(c1["rng_low"]) * 1.005 and c1["close"] > float(c1["rng_low"]):
+            tags.append("Support Retest")
+        l_vals = df["low"].iloc[-30:-1].values
+        if abs(float(np.min(l_vals[:14])) - float(np.min(l_vals[14:]))) / max(float(np.min(l_vals[:14])), 1e-12) < 0.006:
+            tags.append("Double Bottom")
+    else:
+        if c1["close"] < sw_low:
+            tags.append("BOS/CHoCH")
+        if c1["high"] > sw_high and c1["close"] < sw_high:
+            tags.append("BSL Sweep")
+        if c3["low"] > c1["high"]:
+            tags.append("Bear FVG")
+        if c2["close"] > c2["open"] and c1["close"] < c1["open"] and (c1["open"] - c1["close"]) > 1.1 * avg_rng:
+            tags.append("Bear OB")
+        fib_50 = sw_low + 0.50 * rng_hl
+        fib_618 = sw_low + 0.618 * rng_hl
+        if fib_50 * 0.995 <= c1["high"] <= fib_618 * 1.005 and c1["close"] < c1["open"]:
+            tags.append("Fib 0.5-0.618")
+        if c1["high"] >= float(c1["rng_high"]) * 0.995 and c1["close"] < float(c1["rng_high"]):
+            tags.append("Resistance Retest")
+        h_vals = df["high"].iloc[-30:-1].values
+        if abs(float(np.max(h_vals[:14])) - float(np.max(h_vals[14:]))) / max(float(np.max(h_vals[:14])), 1e-12) < 0.006:
+            tags.append("Double Top")
+
+    return tags
+
+
+# ================= MTF BIAS & BTC 1H FILTER =================
 def get_tf_bias(df):
     d = add_unique_indicators(df)
     c = d.iloc[-1]
@@ -233,7 +337,7 @@ def analyze(symbol, btc_trend):
     else:
         return None
 
-    # Strict BTC 1h 2-Side Trend Filter (BULLISH -> LONG only, BEARISH -> SHORT only; skip for BTC & Gold)
+    # Strict BTC 1h 2-Side Trend Filter
     if symbol not in ("BTC/USDT", "PAXG/USDT", "XAUT/USDT"):
         if is_long and btc_trend != 1:
             return None
@@ -252,31 +356,42 @@ def analyze(symbol, btc_trend):
     rng = max(float(c["high"]) - float(c["low"]), 1e-9)
     strong_body = (body / rng) >= 0.45
 
+    candles = detect_candle_patterns(d15, is_long)
+    smc_tags = analyze_smc_structure(d15, is_long)
+
+    # Compulsory SMC/SR + Candlestick confirmation
+    if not (candles and smc_tags):
+        return None
+
     if is_long:
         chks = [
-            price > c["ch_long"],                          # Chandelier Exit Bullish
-            c["vi_plus"] > c["vi_minus"],                  # Vortex Uptrend
-            c["vi_plus"] > p["vi_plus"],                   # Vortex Strengthening
-            price > c["kc_mid"],                           # Above Keltner Midline
-            price > c["kama"] and c["kama"] > p["kama"],   # Rising KAMA
-            c["efi"] > 0 and c["efi"] > p["efi"],          # Elder Force Buying Surge
-            c["ha_c"] > c["ha_o"] and p["ha_c"] > p["ha_o"], # 2x Green Heikin-Ashi
-            price >= c["rng_high"] * 0.996,                # 20-Candle Range Breakout
-            c["vol_ratio"] >= 1.15,                        # Volume Confirmation
-            strong_body and c["close"] > c["open"],        # Strong Bullish Candle
+            price > c["ch_long"],                            # 1. Chandelier Exit Bullish
+            c["vi_plus"] > c["vi_minus"],                    # 2. Vortex Uptrend
+            c["vi_plus"] > p["vi_plus"],                     # 3. Vortex Strengthening
+            price > c["kc_mid"],                             # 4. Above Keltner Midline
+            price > c["kama"] and c["kama"] > p["kama"],     # 5. Rising KAMA
+            c["efi"] > 0 and c["efi"] > p["efi"],            # 6. Elder Force Buying Surge
+            c["ha_c"] > c["ha_o"] and p["ha_c"] > p["ha_o"], # 7. 2x Green Heikin-Ashi
+            price >= c["rng_high"] * 0.996 or "Support Retest" in smc_tags, # 8. Breakout / Retest
+            c["vol_ratio"] >= MIN_VOL_RATIO,                 # 9. Institutional Volume Spike
+            strong_body and c["close"] > c["open"],          # 10. Strong Bullish Body
+            len(candles) > 0,                                # 11. Candlestick Pattern
+            len(smc_tags) > 0,                               # 12. SMC / Liquidity / Fib
         ]
     else:
         chks = [
-            price < c["ch_short"],                         # Chandelier Exit Bearish
-            c["vi_minus"] > c["vi_plus"],                  # Vortex Downtrend
-            c["vi_minus"] > p["vi_minus"],                 # Vortex Strengthening
-            price < c["kc_mid"],                           # Below Keltner Midline
-            price < c["kama"] and c["kama"] < p["kama"],   # Falling KAMA
-            c["efi"] < 0 and c["efi"] < p["efi"],          # Elder Force Selling Surge
-            c["ha_c"] < c["ha_o"] and p["ha_c"] < p["ha_o"], # 2x Red Heikin-Ashi
-            price <= c["rng_low"] * 1.004,                 # 20-Candle Range Breakdown
-            c["vol_ratio"] >= 1.15,                        # Volume Confirmation
-            strong_body and c["close"] < c["open"],        # Strong Bearish Candle
+            price < c["ch_short"],                           # 1. Chandelier Exit Bearish
+            c["vi_minus"] > c["vi_plus"],                    # 2. Vortex Downtrend
+            c["vi_minus"] > p["vi_minus"],                   # 3. Vortex Strengthening
+            price < c["kc_mid"],                             # 4. Below Keltner Midline
+            price < c["kama"] and c["kama"] < p["kama"],     # 5. Falling KAMA
+            c["efi"] < 0 and c["efi"] < p["efi"],            # 6. Elder Force Selling Surge
+            c["ha_c"] < c["ha_o"] and p["ha_c"] < p["ha_o"], # 7. 2x Red Heikin-Ashi
+            price <= c["rng_low"] * 1.004 or "Resistance Retest" in smc_tags, # 8. Breakdown / Retest
+            c["vol_ratio"] >= MIN_VOL_RATIO,                 # 9. Institutional Volume Spike
+            strong_body and c["close"] < c["open"],          # 10. Strong Bearish Body
+            len(candles) > 0,                                # 11. Candlestick Pattern
+            len(smc_tags) > 0,                               # 12. SMC / Liquidity / Fib
         ]
 
     passed = sum(bool(x) for x in chks)
@@ -284,8 +399,15 @@ def analyze(symbol, btc_trend):
     if pct < CONFIRM_PCT:
         return None
 
+    # Protected SL: max of 2.0x ATR OR recent Swing High/Low buffer
+    sw_low = float(d15["low"].iloc[-12:-1].min())
+    sw_high = float(d15["high"].iloc[-12:-1].max())
     sgn = 1 if is_long else -1
-    risk = atr * SL_BUFFER_ATR
+    if is_long:
+        risk = max(price - (sw_low - 0.3 * atr), atr * SL_BUFFER_ATR)
+    else:
+        risk = max((sw_high + 0.3 * atr) - price, atr * SL_BUFFER_ATR)
+
     return {
         "symbol": symbol,
         "direction": "LONG" if is_long else "SHORT",
@@ -298,6 +420,8 @@ def analyze(symbol, btc_trend):
         "checks": f"{passed}/{len(chks)}",
         "vol": round(float(c["vol_ratio"]), 2),
         "vortex": f"{c['vi_plus']:.2f}/{c['vi_minus']:.2f}",
+        "candle": ", ".join(candles[:2]),
+        "smc": " + ".join(smc_tags[:3]),
         "source": src,
         "ts": float(time.time()),
     }
@@ -323,19 +447,21 @@ def publish(state, sig, btc_txt):
     slp = abs((sig["sl"] - sig["entry"]) / sig["entry"]) * 100
 
     msg = (
-        f"{emoji} <b>[BOT 3: CHANDELIER + VORTEX PRO] ({state['daily_signals']}/{MAX_DAILY_SIGNALS})</b>\n\n"
+        f"{emoji} <b>[BOT 3: CHANDELIER + VORTEX + SMC PRO] ({state['daily_signals']}/{MAX_DAILY_SIGNALS})</b>\n\n"
         f"🪙 <b>Pair:</b> {sym} ({sig['source']})\n"
         f"📈 <b>Action:</b> {action} | <b>MTF:</b> 4/4 (4h/1h/30m/15m)\n"
         f"₿ <b>BTC 1h Filter:</b> {btc_txt}\n"
         f"⭐ <b>Score:</b> {sig['checks']} ({sig['pct']}%)\n"
-        f"🌀 <b>Vortex (VI+/VI-):</b> {sig['vortex']} | <b>Vol:</b> {sig['vol']}x\n\n"
+        f"🌀 <b>Vortex (VI+/VI-):</b> {sig['vortex']} | <b>Vol:</b> {sig['vol']}x\n"
+        f"🕯️ <b>Candle:</b> {sig['candle']}\n"
+        f"🧠 <b>SMC / Retest:</b> {sig['smc']}\n\n"
         f"🎯 <b>Entry:</b> ${sig['entry']:.6g}\n"
-        f"🛡️ <b>SL (2.0x ATR):</b> ${sig['sl']:.6g} (-{slp:.2f}%)\n"
-        f"⚡ <b>T1 (1.5R):</b> ${sig['t1']:.6g} (+{t1p:.2f}%)\n"
+        f"🛡️ <b>Protected SL (2.0x ATR/Swing):</b> ${sig['sl']:.6g} (-{slp:.2f}%)\n"
+        f"⚡ <b>T1 (1.5R — 50% book + SL→BE):</b> ${sig['t1']:.6g} (+{t1p:.2f}%)\n"
         f"✅ <b>T2 (2.5R):</b> ${sig['t2']:.6g} (+{t2p:.2f}%)\n"
         f"🏆 <b>T3 (3.5R):</b> ${sig['t3']:.6g} (+{t3p:.2f}%)\n\n"
         f"⏰ {now().strftime('%d-%b %I:%M %p IST')}\n"
-        f"💡 <i>Strategy: Chandelier + Vortex + Keltner + EFI + KAMA + HA</i>"
+        f"💡 <i>Risk 1–2% max | Isolated 2x–3x</i>"
     )
     telegram(msg)
 
