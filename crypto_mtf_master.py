@@ -9,8 +9,8 @@ import numpy as np
 import ccxt
 
 # ==========================================================
-# [BOT 4: MTF MASTER PRO - SNIPER FINAL (BUY + SELL)]
-# Max 2 Ultra-Confirm Signals/Day | Strict BTC 1H BUY/SELL Filter | 95+ Only
+# [BOT 4: MTF MASTER PRO - SNIPER FINAL v2]
+# Max 6 Signals/Day | 4/4 MTF + EMA200 + BB + SMC + Chart Patterns + Retest
 # ==========================================================
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 
@@ -20,10 +20,10 @@ EXCHANGE_NAME      = os.getenv("EXCHANGE_NAME", "kucoin").lower()  # kucoin / ok
 STATE_FILE         = "mtf_master_state.json"
 
 # --- SNIPER RISK & DAILY LIMIT ---
-MAX_DAILY_SIGNALS  = 2          # Din mein sirf top 2 ultra-confirm setups
-COOLDOWN_MINUTES   = 180        # Same coin par 3 ghante cooldown (duplicate se bachaav)
+MAX_DAILY_SIGNALS  = 6          # Din mein max 6 top setups
+COOLDOWN_MINUTES   = 120        # Same coin par 2 ghante cooldown
 MIN_CONFIDENCE     = 95         # Strict filter (95+ ONLY)
-SL_ATR_MULT        = 2.0        # SL = 2.0x ATR (Risk = 1R)
+SL_ATR_MULT        = 2.5        # Wider SL protection (fake wick se bachaav)
 TP_R_MULTS         = (1.5, 2.5, 3.5)
 MIN_VOL_SPIKE      = 1.50       # Volume spike >= 1.5x average
 
@@ -81,7 +81,7 @@ def init_exchange():
     ex_cls = getattr(ccxt, EXCHANGE_NAME, ccxt.kucoin)
     return ex_cls({"enableRateLimit": True, "timeout": 15000})
 
-def fetch_df(ex, symbol, timeframe, limit=120):
+def fetch_df(ex, symbol, timeframe, limit=220):
     try:
         ohlcv = ex.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
         if not ohlcv or len(ohlcv) < 60:
@@ -96,16 +96,23 @@ def fetch_df(ex, symbol, timeframe, limit=120):
 
 
 # ==========================================================
-# CORE INDICATORS (EMA, VWAP, RSI, MACD, ADX, ATR, VOLUME)
+# CORE INDICATORS (EMA 9/10/15/21/50/200, BB, VWAP, RSI, MACD, ADX, ATR, VOL)
 # ==========================================================
 def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     c, h, l, v = df["close"], df["high"], df["low"], df["volume"]
 
-    df["ema9"]  = c.ewm(span=9, adjust=False).mean()
-    df["ema10"] = c.ewm(span=10, adjust=False).mean()
-    df["ema15"] = c.ewm(span=15, adjust=False).mean()
-    df["ema21"] = c.ewm(span=21, adjust=False).mean()
-    df["ema50"] = c.ewm(span=50, adjust=False).mean()
+    df["ema9"]   = c.ewm(span=9, adjust=False).mean()
+    df["ema10"]  = c.ewm(span=10, adjust=False).mean()
+    df["ema15"]  = c.ewm(span=15, adjust=False).mean()
+    df["ema21"]  = c.ewm(span=21, adjust=False).mean()
+    df["ema50"]  = c.ewm(span=50, adjust=False).mean()
+    df["ema200"] = c.ewm(span=200, adjust=False).mean()
+
+    # Bollinger Bands (20, 2)
+    df["bb_mid"]   = c.rolling(20).mean()
+    bb_std         = c.rolling(20).std()
+    df["bb_upper"] = df["bb_mid"] + 2.0 * bb_std
+    df["bb_lower"] = df["bb_mid"] - 2.0 * bb_std
 
     tr = pd.concat([
         h - l,
@@ -148,7 +155,7 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
 
 
 # ==========================================================
-# ALL CANDLESTICK PATTERNS
+# ALL CANDLESTICK PATTERNS (EXACT NAME + BUY / SELL TAG)
 # ==========================================================
 def detect_candlesticks(df: pd.DataFrame):
     bull, bear, neutral = [], [], []
@@ -165,9 +172,10 @@ def detect_candlesticks(df: pd.DataFrame):
     def is_bear(x): return x["close"] < x["open"]
 
     b1, r1, uw1, lw1 = body(c1), rng(c1), uwick(c1), lwick(c1)
-    b2, r2 = body(c2), rng(c2)
+    b2, r2, uw2, lw2 = body(c2), rng(c2), uwick(c2), lwick(c2)
     b3, r3 = body(c3), rng(c3)
 
+    # Neutral
     if b1 <= r1 * 0.12:
         if lw1 >= r1 * 0.60 and uw1 <= r1 * 0.15:
             bull.append("Dragonfly Doji [BUY]")
@@ -178,14 +186,21 @@ def detect_candlesticks(df: pd.DataFrame):
     elif b1 <= r1 * 0.25 and uw1 >= r1 * 0.30 and lw1 >= r1 * 0.30:
         neutral.append("Spinning Top [WAIT]")
 
+    # Single Candle & Pin Bar
     if lw1 >= 2.0 * max(b1, r1 * 0.05) and uw1 <= r1 * 0.20:
-        bull.append("Hammer [BUY]")
+        bull.append("Hammer / Pin Bar [BUY]")
         if is_bear(c1) and c1["close"] > c2["high"] * 0.995:
             bear.append("Hanging Man [SELL]")
     if uw1 >= 2.0 * max(b1, r1 * 0.05) and lw1 <= r1 * 0.20:
         bear.append("Shooting Star [SELL]")
         if is_bull(c1) and c1["low"] < c2["low"] * 1.005:
             bull.append("Inverted Hammer [BUY]")
+
+    # Double Pin Bar (Demand Rejection)
+    if (lw1 >= 1.8 * max(b1, r1 * 0.05)) and (lw2 >= 1.8 * max(b2, r2 * 0.05)):
+        bull.append("Double Pin Bar [BUY]")
+    if (uw1 >= 1.8 * max(b1, r1 * 0.05)) and (uw2 >= 1.8 * max(b2, r2 * 0.05)):
+        bear.append("Double Upper Wick [SELL]")
 
     if b1 >= r1 * 0.80:
         if is_bull(c1): bull.append("Bullish Marubozu [BUY]")
@@ -196,6 +211,7 @@ def detect_candlesticks(df: pd.DataFrame):
     if is_bear(c1) and uw1 <= r1 * 0.05 and b1 >= r1 * 0.65:
         bear.append("Bearish Belt Hold [SELL]")
 
+    # Two Candle
     if is_bear(c2) and is_bull(c1) and c1["open"] <= c2["close"] and c1["close"] >= c2["open"]:
         bull.append("Bullish Engulfing [BUY]")
     if is_bull(c2) and is_bear(c1) and c1["open"] >= c2["close"] and c1["close"] <= c2["open"]:
@@ -223,6 +239,7 @@ def detect_candlesticks(df: pd.DataFrame):
     if is_bull(c2) and is_bear(c1) and b1 >= r1 * 0.65 and c1["open"] < c2["open"]:
         bear.append("Bearish Kicker [SELL]")
 
+    # Three Candle
     if is_bear(c3) and b3 >= r3 * 0.5 and b2 <= r2 * 0.35 and is_bull(c1) and c1["close"] > (c3["open"] + c3["close"]) / 2:
         if c1["close"] > c3["high"]:
             bull.append("Morning Star Power [BUY]")
@@ -245,7 +262,62 @@ def detect_candlesticks(df: pd.DataFrame):
 
 
 # ==========================================================
-# SMC ENGINE (BOS, FVG, OB, LIQUIDITY SWEEP, CRT/TBS, FIB)
+# CHART PATTERNS & RETEST ENGINE (TRIANGLES, CHANNELS, DOUBLE TOP/BOT)
+# ==========================================================
+def detect_chart_patterns(df: pd.DataFrame):
+    cp_bull, cp_bear = [], []
+    if len(df) < 35:
+        return cp_bull, cp_bear
+
+    win = df.iloc[-30:-1]
+    h = win["high"].values
+    l = win["low"].values
+    x = np.arange(len(win))
+    last = df.iloc[-2]
+
+    h_slope = np.polyfit(x, h, 1)[0]
+    l_slope = np.polyfit(x, l, 1)[0]
+    avg_p = max(float(np.mean(win["close"].values)), 1e-12)
+    flat_tol = avg_p * 0.0002
+
+    # Channels & Triangles
+    if h_slope < -flat_tol and l_slope > flat_tol:
+        if last["close"] > h[-2]:
+            cp_bull.append("Symmetrical Triangle Breakout [BUY]")
+        elif last["close"] < l[-2]:
+            cp_bear.append("Symmetrical Triangle Breakdown [SELL]")
+    elif abs(h_slope) <= flat_tol and l_slope > flat_tol and last["close"] > np.max(h[:-2]):
+        cp_bull.append("Ascending Triangle Breakout [BUY]")
+    elif h_slope < -flat_tol and abs(l_slope) <= flat_tol and last["close"] < np.min(l[:-2]):
+        cp_bear.append("Descending Triangle Breakdown [SELL]")
+    elif h_slope > flat_tol and l_slope > flat_tol:
+        cp_bull.append("Ascending Channel [BUY]")
+    elif h_slope < -flat_tol and l_slope < -flat_tol:
+        cp_bear.append("Descending / Bearish Channel [SELL]")
+
+    # Double Top / Double Bottom
+    first_h = float(np.max(h[:14]))
+    second_h = float(np.max(h[14:]))
+    first_l = float(np.min(l[:14]))
+    second_l = float(np.min(l[14:]))
+    if abs(first_h - second_h) / first_h < 0.006 and last["close"] < last["open"]:
+        cp_bear.append("Double Top [SELL]")
+    if abs(first_l - second_l) / first_l < 0.006 and last["close"] > last["open"]:
+        cp_bull.append("Double Bottom [BUY]")
+
+    # Previous High / Low Retest + Wick Rejection
+    sup_ref = float(last["sup20"])
+    res_ref = float(last["res20"])
+    if last["low"] <= sup_ref * 1.004 and last["close"] > sup_ref and last["close"] > last["open"]:
+        cp_bull.append("Support Retest + Bounce [BUY]")
+    if last["high"] >= res_ref * 0.996 and last["close"] < res_ref and last["close"] < last["open"]:
+        cp_bear.append("Resistance Retest + Rejection [SELL]")
+
+    return cp_bull, cp_bear
+
+
+# ==========================================================
+# SMC ENGINE (BOS, MSS, FVG, OB, LIQUIDITY SWEEP, CRT/TBS, FIB)
 # ==========================================================
 def analyze_smc(df: pd.DataFrame):
     tags_bull, tags_bear = [], []
@@ -259,9 +331,9 @@ def analyze_smc(df: pd.DataFrame):
     sw_low  = df["low"].iloc[-22:-3].min()
 
     if last["close"] > sw_high:
-        tags_bull.append("Bullish BOS")
+        tags_bull.append("Bullish BOS / MSS")
     if last["close"] < sw_low:
-        tags_bear.append("Bearish BOS")
+        tags_bear.append("Bearish BOS / MSS")
 
     if last["low"] < sw_low and last["close"] > sw_low:
         tags_bull.append("SSL Sweep / TBS [BUY]")
@@ -269,9 +341,9 @@ def analyze_smc(df: pd.DataFrame):
         tags_bear.append("BSL Sweep / TBS [SELL]")
 
     if p2["high"] < last["low"]:
-        tags_bull.append("Bullish FVG")
+        tags_bull.append("Bullish FVG / Gap")
     if p2["low"] > last["high"]:
-        tags_bear.append("Bearish FVG")
+        tags_bear.append("Bearish FVG / Gap")
 
     avg_rng = (df["high"] - df["low"]).iloc[-15:-2].mean()
     if prev["close"] < prev["open"] and last["close"] > last["open"] and (last["close"] - last["open"]) > 1.2 * avg_rng:
@@ -299,22 +371,19 @@ def get_tf_bias(df: pd.DataFrame) -> int:
         int(last["ema9"] > last["ema15"]) +
         int(last["ema10"] > last["ema21"]) +
         int(last["close"] > last["ema50"]) +
+        int(last["close"] > last["ema200"]) +
         int(last["close"] > last["vwap"])
     )
-    if bull_pts >= 3: return 1
+    if bull_pts >= 4: return 1
     if bull_pts <= 1: return -1
     return 0
 
 
 def analyze_symbol(ex, sym: str, btc_trend: int):
-    # STRICT BTC 1H BUY + SELL FILTER (NEUTRAL par pause)
-    if btc_trend not in (1, -1):
-        return None
-
     tfs = ["4h", "1h", "30m", "15m", "5m"]
     dfs = {}
     for tf in tfs:
-        d = fetch_df(ex, sym, tf, limit=100)
+        d = fetch_df(ex, sym, tf, limit=220)
         if d is None:
             return None
         dfs[tf] = add_indicators(d)
@@ -323,25 +392,47 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
     bull_align = sum(1 for v in biases.values() if v == 1)
     bear_align = sum(1 for v in biases.values() if v == -1)
 
-    # SNIPER RULE: BTC 1H ke direction mein 4/4 Full MTF Alignment ONLY
-    if btc_trend == 1 and bull_align == 4:
+    # SNIPER RULE: 4/4 Full MTF Alignment
+    if bull_align == 4:
         is_long = True
         align_score = 4
-    elif btc_trend == -1 and bear_align == 4:
+    elif bear_align == 4:
         is_long = False
         align_score = 4
     else:
         return None
 
+    # BTC Trend Filter (skip for BTC and GOLD/PAXG)
+    if sym not in ("BTC/USDT", "PAXG/USDT"):
+        if is_long and btc_trend == -1:
+            return None
+        if (not is_long) and btc_trend == 1:
+            return None
+
     d5 = dfs["5m"]
+    d15 = dfs["15m"]
     last = d5.iloc[-2]
+    last15 = d15.iloc[-2]
 
     # Choppy Market & Volume Filter
-    if last["adx"] < 18 or last["vol_ratio"] < MIN_VOL_SPIKE:
+    if last["adx"] < 20 or last["vol_ratio"] < MIN_VOL_SPIKE:
+        return None
+
+    # Avoid buying directly into overbought BB upper / RSI >= 70 (and vice versa)
+    if is_long and (last["rsi"] >= 70 or last["close"] >= last["bb_upper"]):
+        return None
+    if (not is_long) and (last["rsi"] <= 30 or last["close"] <= last["bb_lower"]):
         return None
 
     bull_cd, bear_cd, neut_cd = detect_candlesticks(d5)
     smc_bull, smc_bear = analyze_smc(d5)
+    cp_bull, cp_bear = detect_chart_patterns(d15)
+
+    # SNIPER RULE: Candlestick + SMC dono compulsory
+    if is_long and not (bull_cd and smc_bull):
+        return None
+    if (not is_long) and not (bear_cd and smc_bear):
+        return None
 
     rec = d5.iloc[-11:-1]
     buy_vol = rec.loc[rec["close"] >= rec["open"], "volume"].sum()
@@ -349,40 +440,53 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
     buy_pct = round(100 * buy_vol / tot_vol, 1)
     sell_pct = round(100 - buy_pct, 1)
 
-    score = 50 + align_score * 7  # 78 base from 4/4 MTF
-
+    score = 50 + align_score * 6  # 74 base from 4/4 MTF
     if is_long:
-        # SNIPER RULE: Bullish Candlestick + Bullish SMC dono compulsory
-        if not (bull_cd and smc_bull):
-            return None
-        if last["ema9"] > last["ema15"] and last["close"] > last["vwap"]: score += 6
-        if 48 < last["rsi"] < 72: score += 4
+        if last["ema9"] > last["ema21"] and last["close"] > last["ema200"] and last["close"] > last["vwap"]: score += 6
+        if 45 < last["rsi"] < 68: score += 4
         if last["macd"] > last["macd_sig"]: score += 4
-        if bull_cd: score += 6
-        if smc_bull: score += 6
-        if buy_pct >= 55: score += 4
+        if bull_cd: score += 5
+        if smc_bull: score += 5
+        if cp_bull: score += 4
+        if buy_pct >= 55: score += 3
         patterns_str = ", ".join(bull_cd[:2])
         smc_str = ", ".join(smc_bull[:2])
+        cp_str = ", ".join(cp_bull[:2]) if cp_bull else "Trend Pullback"
     else:
-        # SNIPER RULE: Bearish Candlestick + Bearish SMC dono compulsory
-        if not (bear_cd and smc_bear):
-            return None
-        if last["ema9"] < last["ema15"] and last["close"] < last["vwap"]: score += 6
-        if 28 < last["rsi"] < 52: score += 4
+        if last["ema9"] < last["ema21"] and last["close"] < last["ema200"] and last["close"] < last["vwap"]: score += 6
+        if 32 < last["rsi"] < 55: score += 4
         if last["macd"] < last["macd_sig"]: score += 4
-        if bear_cd: score += 6
-        if smc_bear: score += 6
-        if sell_pct >= 55: score += 4
+        if bear_cd: score += 5
+        if smc_bear: score += 5
+        if cp_bear: score += 4
+        if sell_pct >= 55: score += 3
         patterns_str = ", ".join(bear_cd[:2])
         smc_str = ", ".join(smc_bear[:2])
+        cp_str = ", ".join(cp_bear[:2]) if cp_bear else "Trend Retest"
 
-    confidence = min(int(score), 98)
+    confidence = min(int(score), 99)
     if confidence < MIN_CONFIDENCE:
         return None
 
     entry = float(last["close"])
     atr   = float(last["atr"])
-    risk  = atr * SL_ATR_MULT
+    # Protected SL: max of ATR*2.5 OR swing/EMA50 buffer on 15m
+    sw_low15 = float(d15["low"].iloc[-12:-1].min())
+    sw_high15 = float(d15["high"].iloc[-12:-1].max())
+    if is_long:
+        sl_struct = min(sw_low15, float(last15["ema50"])) - (0.3 * float(last15["atr"]))
+        sl = min(entry - atr * SL_ATR_MULT, sl_struct)
+        risk = max(entry - sl, atr * SL_ATR_MULT)
+        sl = entry - risk
+        tp1, tp2, tp3 = entry + risk * TP_R_MULTS[0], entry + risk * TP_R_MULTS[1], entry + risk * TP_R_MULTS[2]
+        side = "BUY / LONG 🟢"
+    else:
+        sl_struct = max(sw_high15, float(last15["ema50"])) + (0.3 * float(last15["atr"]))
+        sl = max(entry + atr * SL_ATR_MULT, sl_struct)
+        risk = max(sl - entry, atr * SL_ATR_MULT)
+        sl = entry + risk
+        tp1, tp2, tp3 = entry - risk * TP_R_MULTS[0], entry - risk * TP_R_MULTS[1], entry - risk * TP_R_MULTS[2]
+        side = "SELL / SHORT 🔴"
 
     # INR P&L calculation (approx, before exchange fees)
     pos_size_inr = CAPITAL_INR * LEVERAGE
@@ -392,25 +496,16 @@ def analyze_symbol(ex, sym: str, btc_trend: int):
     tp2_inr = round(sl_inr * TP_R_MULTS[1])
     tp3_inr = round(sl_inr * TP_R_MULTS[2])
 
-    if is_long:
-        sl = entry - risk
-        tp1, tp2, tp3 = entry + risk * TP_R_MULTS[0], entry + risk * TP_R_MULTS[1], entry + risk * TP_R_MULTS[2]
-        side = "BUY / LONG 🟢"
-    else:
-        sl = entry + risk
-        tp1, tp2, tp3 = entry - risk * TP_R_MULTS[0], entry - risk * TP_R_MULTS[1], entry - risk * TP_R_MULTS[2]
-        side = "SELL / SHORT 🔴"
-
     return {
         "symbol": sym,
         "side": side,
-        "is_long": is_long,
         "entry": entry,
         "sl": sl, "tp1": tp1, "tp2": tp2, "tp3": tp3,
         "sl_inr": sl_inr, "tp1_inr": tp1_inr, "tp2_inr": tp2_inr, "tp3_inr": tp3_inr,
         "confidence": confidence,
         "patterns": patterns_str,
         "smc": smc_str,
+        "chart_pattern": cp_str,
         "buy_pct": buy_pct, "sell_pct": sell_pct,
         "vol_ratio": float(last["vol_ratio"]),
         "adx": float(last["adx"]),
@@ -437,15 +532,10 @@ def main():
         return
 
     ex = init_exchange()
-    btc_df = fetch_df(ex, "BTC/USDT", "1h", limit=80)
+    btc_df = fetch_df(ex, "BTC/USDT", "1h", limit=220)
     btc_trend = get_tf_bias(add_indicators(btc_df)) if btc_df is not None else 0
     btc_lbl = "BULLISH 🟢" if btc_trend == 1 else ("BEARISH 🔴" if btc_trend == -1 else "NEUTRAL ⚪")
     logging.info("BTC 1H: %s | Sent Today: %d/%d", btc_lbl, state["sent_today"], MAX_DAILY_SIGNALS)
-
-    # STRICT BTC 1H BUY/SELL GATE: Jab tak BTC 1H clear BULLISH ya BEARISH nahi hai, alerts pause rahenge
-    if btc_trend not in (1, -1):
-        logging.info("BTC 1H is NEUTRAL (%s) — Sniper mode paused.", btc_lbl)
-        return
 
     candidates = []
     now_ts = time.time()
@@ -464,23 +554,23 @@ def main():
             break
 
         pair_lbl = "PAXG/USDT (GOLD)" if s["symbol"] == "PAXG/USDT" else s["symbol"]
-        mode_lbl = "BUY" if s["is_long"] else "SELL"
         msg = (
-            f"<b>[BOT 4: MTF MASTER PRO — SNIPER {mode_lbl}]</b>\n"
+            f"<b>[BOT 4: MTF MASTER PRO — SNIPER v2]</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"<b>Pair:</b> {pair_lbl}\n"
             f"<b>Signal:</b> {s['side']}\n"
             f"<b>Confidence:</b> {s['confidence']}% | MTF: 4/4 (4h/1h/30m/15m)\n"
-            f"<b>BTC 1H Filter:</b> {btc_lbl}\n"
+            f"<b>BTC Filter:</b> {btc_lbl}\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"<b>Entry:</b> <code>{fmt(s['entry'])}</code>\n"
-            f"<b>SL (2.0x ATR):</b> <code>{fmt(s['sl'])}</code> (~ -₹{s['sl_inr']})\n"
+            f"<b>SL (Protected 2.5x ATR / EMA50):</b> <code>{fmt(s['sl'])}</code> (~ -₹{s['sl_inr']})\n"
             f"<b>TP1 (1.5R):</b> <code>{fmt(s['tp1'])}</code> (~ +₹{s['tp1_inr']}) → SL to Entry\n"
             f"<b>TP2 (2.5R):</b> <code>{fmt(s['tp2'])}</code> (~ +₹{s['tp2_inr']})\n"
             f"<b>TP3 (3.5R):</b> <code>{fmt(s['tp3'])}</code> (~ +₹{s['tp3_inr']})\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"<b>Candle Pattern:</b> {s['patterns']}\n"
             f"<b>SMC Setup:</b> {s['smc']}\n"
+            f"<b>Chart Pattern / Retest:</b> {s['chart_pattern']}\n"
             f"<b>S/R Zone:</b> Sup <code>{fmt(s['sup'])}</code> | Res <code>{fmt(s['res'])}</code>\n"
             f"<b>Volume:</b> {s['vol_ratio']:.2f}x Avg | ADX: {s['adx']:.1f}\n"
             f"<b>Pressure:</b> Buy {s['buy_pct']}% | Sell {s['sell_pct']}%\n"
@@ -490,7 +580,7 @@ def main():
         if send_telegram(msg):
             state["sent_today"] += 1
             state["cooldowns"][s["symbol"]] = now_ts
-            logging.info("Sent Sniper %s signal: %s (%d%%)", mode_lbl, pair_lbl, s["confidence"])
+            logging.info("Sent Sniper signal: %s %s (%d%%)", pair_lbl, s["side"], s["confidence"])
 
     save_state(state)
 
