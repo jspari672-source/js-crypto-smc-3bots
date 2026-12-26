@@ -8,7 +8,7 @@ import ccxt
 from datetime import datetime, timezone
 
 # ============================================================
-# [BOT 1: A-to-Z ICHIMOKU + SQUEEZE + SMC + VWAP PRO — BUY ONLY]
+# [BOT 1: A-to-Z ICHIMOKU + SQUEEZE + SMC + VWAP + ADX + VOL — BUY ONLY]
 # All Active Liquid CoinDCX USDT Coins | 4/4 MTF | BTC 1h Filter | 95%+
 # ============================================================
 
@@ -23,7 +23,9 @@ BTC_FILTER_TF = "1h"
 COOLDOWN_MINUTES = 180           # 3 ghante tak ek coin repeat nahi hoga
 MAX_DAILY_SIGNALS = 6            # Din mein max 6 confirmed signals
 MIN_24H_VOLUME_USDT = 1_000_000  # Fake/low-volume coins skip (safety)
-MIN_CONFIDENCE_PCT = 95.0        # 95%+ strict confirmation
+MIN_CONFIDENCE_PCT = 95.0        # 95%+ strict confirmation (14/14 checks)
+MIN_ADX = 20.0                   # Choppy/sideways market filter
+MIN_VOL_RATIO = 1.30             # Buying volume >= 1.3x average
 
 exchange = ccxt.kucoin({"enableRateLimit": True})
 
@@ -59,7 +61,6 @@ def get_all_coindcx_symbols():
         if vol >= MIN_24H_VOLUME_USDT:
             selected.append((sym, vol))
 
-    # Highest volume first (A-to-Z sabhi active liquid coins)
     selected.sort(key=lambda x: x[1], reverse=True)
     symbols = [s for s, _ in selected]
 
@@ -228,6 +229,21 @@ def fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=220):
     rs = gain / loss.replace(0, np.nan)
     df["rsi"] = 100 - (100 / (1 + rs))
 
+    # 13. ADX (14) — Trend Strength Filter
+    plus_dm = (h - h.shift(1)).clip(lower=0)
+    minus_dm = (l.shift(1) - l).clip(lower=0)
+    plus_dm = np.where(plus_dm > minus_dm, plus_dm, 0.0)
+    minus_dm = np.where(minus_dm > plus_dm, minus_dm, 0.0)
+    tr14 = tr.ewm(alpha=1/14, adjust=False).mean().replace(0, np.nan)
+    pdi = 100 * pd.Series(plus_dm, index=df.index).ewm(alpha=1/14, adjust=False).mean() / tr14
+    mdi = 100 * pd.Series(minus_dm, index=df.index).ewm(alpha=1/14, adjust=False).mean() / tr14
+    dx = 100 * (pdi - mdi).abs() / (pdi + mdi).replace(0, np.nan)
+    df["adx"] = dx.ewm(alpha=1/14, adjust=False).mean()
+
+    # 14. Volume Ratio (Institutional Spike Filter)
+    df["vol_ma"] = v.rolling(20).mean()
+    df["vol_ratio"] = v / df["vol_ma"].replace(0, np.nan)
+
     return df
 
 
@@ -291,15 +307,15 @@ def scan_symbol(symbol, state, btc_trend):
     if (now - state["last_signals"].get(symbol, 0)) < COOLDOWN_MINUTES * 60:
         return
 
-    # BUY ONLY: Sirf tab scan karo jab BTC 1h BULLISH ho
-    if symbol not in ("BTC/USDT", "PAXG/USDT", "XAUT/USDT") and btc_trend != 1:
+    # STRICT BUY ONLY: Jab tak BTC 1h BULLISH nahi hai, BUY scan band rahega
+    if btc_trend != 1:
         return
 
     # Fetch 4 Timeframes: 4h, 1h, 30m, 15m
     dfs = {}
     for tf in MTF_TIMEFRAMES:
         dfs[tf] = fetch_ohlcv(symbol, tf, limit=220 if tf == TIMEFRAME else 120)
-        time.sleep(0.1)  # Rate-limit safe delay
+        time.sleep(0.1)
 
     mtf_biases = [get_tf_bias(dfs[tf]) for tf in MTF_TIMEFRAMES]
     # Sirf 4/4 BULLISH alignment allow (NO SELL)
@@ -319,7 +335,7 @@ def scan_symbol(symbol, state, btc_trend):
     recent_squeeze = bool(df["squeeze_on"].iloc[-6:-1].any())
     smc_ok, smc_tags = has_bullish_smc(df)
 
-    # 12-Point Institutional BUY Strategy Checklist
+    # 14-Point Institutional BUY Strategy Checklist
     buy_checks = [
         price > cloud_top,                                       # 1. Ichimoku Cloud Breakout
         c["tenkan"] > c["kijun"],                                # 2. TK Bullish Cross
@@ -333,13 +349,15 @@ def scan_symbol(symbol, state, btc_trend):
         (recent_squeeze or price >= c["don_high"] * 0.998),      # 10. Squeeze / Donchian Release
         price > c["vwap"] and (50 < c["rsi"] < 74),              # 11. Above VWAP + Strong RSI
         smc_ok,                                                  # 12. SMC (BOS / FVG / Bullish OB)
+        c["adx"] >= MIN_ADX,                                     # 13. ADX Strong Trend Filter
+        c["vol_ratio"] >= MIN_VOL_RATIO,                         # 14. Volume Spike Confirmation
     ]
 
     buy_pct = (sum(buy_checks) / len(buy_checks)) * 100
     if buy_pct < MIN_CONFIDENCE_PCT:
         return
 
-    btc_txt = "BULLISH 🟢" if btc_trend == 1 else ("BEARISH 🔴" if btc_trend == -1 else "NEUTRAL ⚪")
+    btc_txt = "BULLISH 🟢"
     risk = atr * 2.0
     sl = price - risk
     t1, t2, t3 = price + risk * 1.5, price + risk * 2.5, price + risk * 3.5
@@ -351,6 +369,7 @@ def scan_symbol(symbol, state, btc_trend):
         f"<b>Signal:</b> BUY | <b>Pair:</b> {pair_lbl} | <b>MTF:</b> 4/4 (4h/1h/30m/15m)\n"
         f"<b>BTC 1h Filter:</b> {btc_txt} | <b>Squeeze:</b> {sqz_lbl}\n"
         f"<b>SMC:</b> {smc_tags} | <b>RSI:</b> {c['rsi']:.1f} | <b>CMF:</b> {c['cmf']:.2f}\n"
+        f"<b>ADX:</b> {c['adx']:.1f} | <b>Volume:</b> {c['vol_ratio']:.2f}x Avg\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"📍 <b>Entry:</b> {price:.6g}\n"
         f"🛑 <b>Stop Loss (2.0x ATR):</b> {sl:.6g}\n"
@@ -358,7 +377,7 @@ def scan_symbol(symbol, state, btc_trend):
         f"🎯 <b>T2 (2.5R):</b> {t2:.6g}\n"
         f"🎯 <b>T3 (3.5R):</b> {t3:.6g}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
-        f"✅ <b>Strategy:</b> Ichimoku + HMA21 + TTM Squeeze + VWAP + RSI + SMC ({smc_tags}) + CMF/MFI + Aroon + TRIX + PSAR\n"
+        f"✅ <b>Strategy:</b> Ichimoku + HMA21 + TTM Squeeze + VWAP + RSI + SMC ({smc_tags}) + ADX + Vol + CMF/MFI + Aroon + TRIX + PSAR\n"
         f"⚠️ <i>Risk 1-2% capital | 2x-3x isolated leverage max.</i>"
     )
     send_telegram(msg)
@@ -371,14 +390,14 @@ def main():
     btc_trend = get_btc_1h_trend()
     print(f"BTC 1h Trend: {btc_trend} (1=BULL, -1=BEAR, 0=NEUTRAL)")
     if btc_trend != 1:
-        print("BTC 1h is not BULLISH — pausing altcoin BUY scan.")
+        print("BTC 1h is not BULLISH — pausing BUY scan.")
         return
     symbols = get_all_coindcx_symbols()
     state = load_state()
     for sym in symbols:
         try:
             scan_symbol(sym, state, btc_trend)
-            time.sleep(0.25)  # KuCoin rate-limit protection
+            time.sleep(0.25)
         except Exception as e:
             print(f"Error scanning {sym}: {e}")
     save_state(state)
